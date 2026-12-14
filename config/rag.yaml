@@ -6,7 +6,7 @@ embeddings:
     enabled: false
 
   - model: nvidia/Nemotron-3-Embed-8B-BF16
-    device: cuda   # headroom permitting, per Tutorial 2 step 0 — use "cpu" if you skipped the NVFP4 swap
+    device: cuda   # headroom permitting, per Tutorial 3 step 0 — use "cpu" if you skipped the NVFP4 swap
     enabled: true
 
   - model: Qwen/Qwen3-Embedding-0.6B
@@ -24,7 +24,7 @@ embeddings:
     enabled: false
 
   - model: microsoft/harrier-oss-v1-27b
-    device: cpu           # or cuda, sized per Tutorial 2, if you have the headroom
+    device: cpu           # or cuda, sized per Tutorial 3, if you have the headroom
     dtype: bfloat16       # the card loads it as model_kwargs={"dtype": "auto"}; pin bfloat16
                           # explicitly so the checkpoint doesn't default to float32 and double
                           # its ~54GB footprint
