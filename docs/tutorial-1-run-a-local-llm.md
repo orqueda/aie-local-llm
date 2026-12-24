@@ -1,8 +1,8 @@
 # Tutorial 1: Run a local LLM (Qwen3.5-9B)
 
 This walks through serving a single local model — [`Qwen/Qwen3.5-9B`](https://huggingface.co/Qwen/Qwen3.5-9B)
-— through vLLM, and talking to it via this project's OpenAI-compatible gateway. No RAG, no embedding
-model — just the shortest path from zero to a working local LLM endpoint.
+— through vLLM, and talking to it via this project's OpenAI-compatible gateway. Just the shortest path
+from zero to a working local LLM endpoint.
 
 Qwen3.5-9B is a good first model for this box: 9B parameters, comfortably inside this DGX Spark's 128GB
 of unified memory, and small enough to load in a couple of minutes.
@@ -132,8 +132,7 @@ uv sync --extra ui
 uv run streamlit run ui/app.py --server.port 8502
 ```
 
-Open `http://localhost:8502`, pick the model, and chat (leave "Use retrieval-augmented generation" off —
-there's no RAG in this tutorial).
+Open `http://localhost:8502`, pick the model, and chat.
 
 ## 6. Clean up
 
@@ -176,6 +175,6 @@ find . -path ./.venv -prune -o \
 
 ## Next step
 
-[Tutorial 2](tutorial-2-embedding-models.md) configures a retrieval-tuned embedding model on its own (no
-LLM required). [Tutorial 3](tutorial-3-llm-and-embeddings.md) then combines it with a large LLM for full
-RAG.
+See [Tutorial 2](tutorial-2-embedding-model.md), [Tutorial 3](tutorial-3-reranking-model.md), and
+[Tutorial 4](tutorial-4-document-parsing-model.md) for serving an embedder, a reranker, or a
+document-parsing model the same way, each in its own container on its own port.

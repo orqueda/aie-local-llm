@@ -1,21 +1,23 @@
 # AI Engineering - Running Local Models on NVIDIA DGX Spark
 
-A local-model question-answering and RAG gateway for this DGX Spark. It runs inference via **vLLM**,
-**SGLang**, **LMCache**-accelerated vLLM, or the **llama.cpp** server (each in its own Docker container, exposing an
-OpenAI-compatible API), adds a retrieval-augmented-generation layer on top, and re-exposes everything as
-a single OpenAI-compatible `/v1/chat/completions` endpoint — so it can be used as a drop-in local LLM
-provider for any application that already speaks the OpenAI API.
+A local-model hosting gateway for this DGX Spark. It runs LLM inference via **vLLM**, **SGLang**,
+**LMCache**-accelerated vLLM, or the **llama.cpp** server (each in its own Docker container, exposing an
+OpenAI-compatible API), and re-exposes the active one as a single OpenAI-compatible
+`/v1/chat/completions` endpoint — so it can be used as a drop-in local LLM provider for any application
+that already speaks the OpenAI API. Other models (an embedder, a reranker, a document-parsing model) can
+be hosted the same way, each in its own container on its own port; this repo only hosts them; a separate
+application calls them directly to build whatever retrieval/RAG pipeline it needs.
 
 New to this box? Start with the tutorials:
 
 - [Tutorial 1: Run a local LLM](docs/tutorial-1-run-a-local-llm.md) — serve `Qwen/Qwen3.5-9B` through
-  vLLM and talk to it via the gateway. No RAG, shortest path to a working endpoint.
-- [Tutorial 2: Configure an embedding model](docs/tutorial-2-embedding-models.md) — verified configs for
-  Qwen3-Embedding, BGE-M3, EmbeddingGemma and others, with prompt-prefix and `trust_remote_code`
-  handling. No LLM required.
-- [Tutorial 3: Run an LLM + an embedding model](docs/tutorial-3-llm-and-embeddings.md) — add
-  `nvidia/Nemotron-3-Embed-8B-BF16` alongside `Qwen/Qwen3.8-27B` so RAG retrieval uses a real
-  retrieval-tuned embedder, including how to budget GPU memory across both models.
+  vLLM and talk to it via the gateway. Shortest path to a working endpoint.
+- [Tutorial 2: Serve an embedding model](docs/tutorial-2-embedding-model.md) — host
+  `Nemotron-3.5-Embed-8B` and request a vector from it directly.
+- [Tutorial 3: Serve a reranking model](docs/tutorial-3-reranking-model.md) — host
+  `Nemotron-3.5-Rerank-8B` and score a query/document pair.
+- [Tutorial 4: Serve a document-parsing model](docs/tutorial-4-document-parsing-model.md) — host
+  `Nemotron-3.5-Parse` and parse a page image to text.
 
 ## Why OpenAI-compatible?
 
@@ -29,29 +31,19 @@ from openai import OpenAI
 client = OpenAI(base_url="http://<this-host>:9100/v1", api_key="not-needed")
 ```
 
-RAG is opted into per-request via an extra `rag` field in the request body (ignored by plain OpenAI
-clients that don't send it):
-
-```json
-{
-  "model": "Qwen/Qwen2.5-3B-Instruct",
-  "messages": [{"role": "user", "content": "..."}],
-  "rag": {"enabled": true, "corpus": "docs", "top_k": 5}
-}
-```
-
 ## Architecture
 
 - **Engines** (`docker/`): vLLM, SGLang, LMCache-accelerated vLLM and llama.cpp each run as their own Docker
   container. This app never runs GPU inference in-process — it's purely an HTTP client to whichever
   engine is configured as `active` in `config/engines.yaml`.
 - **Gateway** (`app/`): FastAPI app. `app/services/engines/` talks to the active engine over the OpenAI
-  chat completions API. `app/services/rag/` chunks and embeds ingested documents (CPU, via
-  sentence-transformers) into an in-memory, namespaced-by-corpus vector store, and retrieves context for
-  RAG-enabled requests. `app/services/chat/` ties the two together.
-- **UI** (`ui/`): a small Streamlit app for manually testing QA and RAG.
+  chat completions API. `app/services/chat/` wraps that for the gateway's own `/v1/chat/completions`.
+- **Other hosted models** (`docker/nemotron-*`): an embedder, a reranker and a document-parsing model,
+  each served as its own vLLM container — see "Hosting other models" below. This gateway doesn't call
+  them; a separate application does.
+- **UI** (`ui/`): a small Streamlit app for manually testing chat completions.
 
-See `config/engines.yaml` and `config/rag.yaml` for all tunables.
+See `config/engines.yaml` for all tunables.
 
 ## Running an engine
 
@@ -197,10 +189,27 @@ The scripts default to `0.4`, which leaves room for other services; raise it onl
 the memory. llama.cpp allocates its KV cache up front from `LLAMACPP_CTX_SIZE`. Note that
 `docker stats` does not show memory a container allocates on the GPU; use `free -m` to see the real total.
 
-The same applies to embedding models: the engine and the embedder compete for the same pool.
-`config/rag.yaml`'s `embeddings` list is model configs you can switch between with each entry's `enabled`
-flag (exactly one must be `true`); the active entry's `device` defaults to `cpu` for this reason. Flip it
-to `cuda` only if you've left headroom in the engine's memory fraction.
+The same applies to any other model hosted this way — see "Hosting other models" below.
+
+### Hosting other models
+
+`docker/nemotron-embed/run.sh`, `docker/nemotron-rerank/run.sh` and `docker/nemotron-parse/run.sh` each
+launch one model (an embedder, a reranker, a document-parsing model) as its own vLLM-served container,
+on its own loopback port, independent of the chat engine and of each other. Same pattern as the chat
+engines: pinned image, env vars for the tunable parameters (port, memory fraction, model id), a health
+check. These are standalone hosting scripts — nothing in this gateway calls them; call their OpenAI-
+compatible endpoints directly from whatever application needs them (the reranker exposes `/classify`
+rather than `/score`/`/rerank` — see the comment at the top of `docker/nemotron-rerank/run.sh` for why).
+Each has its own tutorial with a worked request/response:
+[embedder](docs/tutorial-2-embedding-model.md), [reranker](docs/tutorial-3-reranking-model.md),
+[parser](docs/tutorial-4-document-parsing-model.md).
+
+Watch `--gpu-memory-utilization` when serving a small model this way: it's a fraction of this machine's
+*entire* unified memory pool, not of the model's own footprint, so a value that's reasonable for a
+large model can reserve a KV-cache budget many times a small model's own weight size. Tune it down
+(`docker/nemotron-parse/run.sh`'s default is much lower than the chat-engine scripts') and check the
+actual result with `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv` rather
+than assuming the flag's fraction maps linearly to a model's size.
 
 ### Running engines safely
 
@@ -234,17 +243,6 @@ curl http://127.0.0.1:9100/v1/models
 curl -X POST http://127.0.0.1:9100/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model": "Qwen/Qwen2.5-3B-Instruct", "messages": [{"role": "user", "content": "hi"}]}'
-```
-
-Manage documents for RAG:
-
-```bash
-curl -X POST http://127.0.0.1:9100/documents \
-  -H "Content-Type: application/json" \
-  -d '{"content": "...", "corpus": "docs"}'
-
-curl http://127.0.0.1:9100/documents?corpus=docs
-curl -X DELETE http://127.0.0.1:9100/documents/<doc_id>
 ```
 
 ## Running the UI
@@ -293,6 +291,5 @@ This restricts `--tests` to the three that pass against the quickstart's default
 uv run pytest
 ```
 
-No GPU, Docker, or network access required — engines and embeddings are replaced with deterministic
-fakes (`app/services/engines/fake.py`, `app/services/rag/embeddings/fake.py`) via FastAPI's
-`dependency_overrides` in `tests/conftest.py`.
+No GPU, Docker, or network access required — the engine is replaced with a deterministic fake
+(`app/services/engines/fake.py`) via FastAPI's `dependency_overrides` in `tests/conftest.py`.

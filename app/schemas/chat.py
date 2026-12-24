@@ -1,10 +1,4 @@
-from pydantic import BaseModel, Field
-
-
-class RagOptions(BaseModel):
-    enabled: bool = False
-    corpus: str | None = None
-    top_k: int | None = None
+from pydantic import BaseModel
 
 
 class ChatMessageIn(BaseModel):
@@ -13,17 +7,13 @@ class ChatMessageIn(BaseModel):
 
 
 class ChatCompletionRequest(BaseModel):
-    """OpenAI /v1/chat/completions request shape, extended with an opt-in `rag` block.
-
-    Plain OpenAI clients that omit `rag` get standard passthrough chat behavior.
-    """
+    """OpenAI /v1/chat/completions request shape."""
 
     model: str
     messages: list[ChatMessageIn]
     stream: bool = False
     temperature: float | None = None
     max_tokens: int | None = None
-    rag: RagOptions = Field(default_factory=RagOptions)
 
 
 class ChatCompletionChoiceMessage(BaseModel):
@@ -43,12 +33,6 @@ class UsageOut(BaseModel):
     total_tokens: int
 
 
-class RetrievedSource(BaseModel):
-    text: str
-    score: float
-    metadata: dict[str, object] = Field(default_factory=dict)
-
-
 class ChatCompletionResponse(BaseModel):
     id: str
     object: str = "chat.completion"
@@ -56,7 +40,6 @@ class ChatCompletionResponse(BaseModel):
     model: str
     choices: list[ChatCompletionChoice]
     usage: UsageOut | None = None
-    sources: list[RetrievedSource] = Field(default_factory=list)
 
 
 class ModelInfo(BaseModel):

@@ -1,6 +1,6 @@
 # aie-local-llm
 
-Serve open-weight models locally on an NVIDIA DGX Spark (aarch64, unified GPU/CPU memory) and expose them through a single OpenAI-compatible endpoint, with an optional RAG layer. Inference engines (vLLM, SGLang, LMCache-accelerated vLLM) each run in their own container. The FastAPI gateway in `app/` is only an HTTP client to the active engine.
+Serve open-weight models locally on an NVIDIA DGX Spark (aarch64, unified GPU/CPU memory) and expose them through a single OpenAI-compatible endpoint. Inference engines (vLLM, SGLang, LMCache-accelerated vLLM) each run in their own container. The FastAPI gateway in `app/` is only an HTTP client to the active engine. Other models (embedding, reranking, document-parsing) can be hosted the same way, each in its own container with its own port, and called directly by whatever client needs them — this repo only hosts them, it doesn't orchestrate retrieval or any other pipeline across them.
 
 > **This file is public.** Keep it free of roadmap, customer, employer, and internal design details.
 
@@ -10,7 +10,7 @@ Serve open-weight models locally on an NVIDIA DGX Spark (aarch64, unified GPU/CP
 - FastAPI gateway (`app/`), Streamlit test UI (`ui/`)
 - Engines in Docker: `docker/<engine>/run.sh` scripts and `docker/docker-compose.yml` profiles
 - Pydantic models for configuration and for the API's request and response shapes
-- Configuration in YAML under `config/` (`engines.yaml`, `rag.yaml`). Never hard-code a model, engine URL, or port in code.
+- Configuration in YAML under `config/` (`engines.yaml`). Never hard-code a model, engine URL, or port in code.
 
 ## Commands
 
@@ -31,7 +31,7 @@ Contract (API) tests live apart from unit tests and are run separately. Tests mu
 ## Conventions
 
 - Every change ships with tests, passes lint and type checks, and updates docs (`README.md`, `docs/`) when behavior or commands change.
-- Validate all API inputs and outputs with Pydantic models; keep the gateway OpenAI-compatible (extra fields such as `rag` must stay optional).
+- Validate all API inputs and outputs with Pydantic models; keep the gateway OpenAI-compatible.
 - Configuration lives in YAML in `config/`; ports and memory settings are configurable through environment variables or config, never fixed in code.
 - Secrets (for example `HF_TOKEN`) live in `.env` files or the shell environment and are never committed, printed, or written to other files. Keep a `.env.example` with placeholder values only.
 - Keep changes small and focused. Run tests and linters before committing.

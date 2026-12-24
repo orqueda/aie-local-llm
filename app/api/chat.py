@@ -10,7 +10,6 @@ from app.schemas.chat import (
     ChatCompletionChoiceMessage,
     ChatCompletionRequest,
     ChatCompletionResponse,
-    RetrievedSource,
     UsageOut,
 )
 from app.services.chat.service import ChatService, new_completion_id, now_epoch
@@ -40,14 +39,7 @@ def chat_completions(
             media_type="text/event-stream",
         )
 
-    outcome = chat_service.complete(
-        request.model,
-        messages,
-        rag_enabled=request.rag.enabled,
-        rag_corpus=request.rag.corpus,
-        rag_top_k=request.rag.top_k,
-        **_gen_params(request),
-    )
+    outcome = chat_service.complete(request.model, messages, **_gen_params(request))
     usage = None
     if outcome.usage is not None:
         usage = UsageOut(
@@ -66,10 +58,6 @@ def chat_completions(
             )
         ],
         usage=usage,
-        sources=[
-            RetrievedSource(text=sc.chunk.text, score=sc.score, metadata=sc.chunk.metadata)
-            for sc in outcome.sources
-        ],
     )
 
 
@@ -79,14 +67,7 @@ def _stream_response(
     completion_id = new_completion_id()
     created = now_epoch()
 
-    for event in chat_service.stream(
-        request.model,
-        messages,
-        rag_enabled=request.rag.enabled,
-        rag_corpus=request.rag.corpus,
-        rag_top_k=request.rag.top_k,
-        **_gen_params(request),
-    ):
+    for event in chat_service.stream(request.model, messages, **_gen_params(request)):
         if isinstance(event, TextDelta):
             chunk = {
                 "id": completion_id,
