@@ -146,8 +146,8 @@ this box is short on disk space and `Qwen/Qwen3.5-9B` won't be needed again soon
 underneath, unlike a plain `rm -rf` on the model's folder):
 
 ```bash
-uv run hf cache ls                              # see what's cached and how much space it uses
-uv run hf cache rm model/Qwen/Qwen3.5-9B --yes   # remove it; re-downloading later is slow but always works
+uvx --from 'huggingface_hub[cli]' hf cache ls                              # see what's cached and how much space it uses
+uvx --from 'huggingface_hub[cli]' hf cache rm model/Qwen/Qwen3.5-9B --yes   # remove it; re-downloading later is slow but always works
 ```
 
 If you also ran this project's own tests, lint, or type checks while following along, clear their local
@@ -168,13 +168,16 @@ find . -path ./.venv -prune -o \
 | vLLM fails to recognize the model's architecture | Pinned vLLM image predates this model | Pull a newer `vllm/vllm-openai` tag and update `docker/vllm/run.sh` |
 | `/health` never returns 200 | Model still downloading/loading | `docker logs -f aie-local-llm-vllm` and wait; a 9B model typically takes 1-3 minutes to load once downloaded |
 | Gateway's `/v1/chat/completions` returns 502 | `config/engines.yaml`'s `model` doesn't match what vLLM was launched with, or the container isn't up | Confirm with `curl http://localhost:8000/v1/models` directly against vLLM |
+| Gateway returns `{"detail":"The requested model/engine is not configured."}` | Step 2 was skipped (or the request's `"model"` doesn't match): `config/engines.yaml`'s active `vllm` entry still has its previous `model` value, not what you launched | Edit `config/engines.yaml` (step 2) to match, then restart the gateway; `curl http://127.0.0.1:9100/v1/models` should report the model you launched |
 | `docker logs` shows "sending unauthenticated requests to the HF Hub" | `HF_TOKEN` isn't set in `.env` | Set it in `.env` (see step 0), then `bash docker/stop.sh` and relaunch |
 | Answer is slow and full of `<think>...</think>` reasoning text | Qwen3.5-9B reasons by default | Relaunch with `--default-chat-template-kwargs '{"enable_thinking":false}'` (step 1) |
 | Answer is truncated or ends with garbled text (e.g. a stray `cw` near `</think>`) | vLLM was launched without `--reasoning-parser qwen3`, so it can't correctly split thinking from the final answer | Relaunch with `VLLM_EXTRA_ARGS` including `--reasoning-parser qwen3` (step 1) |
 | `"finish_reason": "length"` and the answer stops mid-sentence, but there's no `<think>` tag anywhere | Thinking is correctly disabled, but Qwen3.5-9B still explains its reasoning in the final answer and ran out of `max_tokens` | Not a thinking leak — either raise `max_tokens` (~200 for simple arithmetic) or ask for a direct answer in the prompt, as in step 4 |
+| `docker logs` shows repeated warnings like `Attempted to load weight layers.N.linear_attn.norm.weight with dtype torch.float32 into parameter with dtype torch.bfloat16` | Harmless: this checkpoint stores a handful of normalization weights (in its linear-attention blocks) in fp32 for numerical stability, same as several other hybrid-attention models; vLLM downcasts them to match `--dtype bfloat16` | Nothing to fix — it's not a quantization fallback and doesn't affect the rest of the model, which loads as bf16 throughout |
 
 ## Next step
 
 See [Tutorial 2](tutorial-2-embedding-model.md), [Tutorial 3](tutorial-3-reranking-model.md), and
 [Tutorial 4](tutorial-4-document-parsing-model.md) for serving an embedder, a reranker, or a
-document-parsing model the same way, each in its own container on its own port.
+document-parsing model the same way, each in its own container on its own port. See
+[Tutorial 5](tutorial-5-run-everything-together.md) for running all four at once.

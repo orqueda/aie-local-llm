@@ -81,8 +81,8 @@ This model's weights stay in the shared Hugging Face cache (`~/.cache/huggingfac
 remove them:
 
 ```bash
-uv run hf cache ls
-uv run hf cache rm model/nvidia/Nemotron-3.5-Embed-8B-BF16 --yes
+uvx --from 'huggingface_hub[cli]' hf cache ls
+uvx --from 'huggingface_hub[cli]' hf cache rm model/nvidia/Nemotron-3.5-Embed-8B-BF16 --yes
 ```
 
 ## Troubleshooting
@@ -97,5 +97,6 @@ uv run hf cache rm model/nvidia/Nemotron-3.5-Embed-8B-BF16 --yes
 
 ## Next step
 
-See [Tutorial 3](tutorial-3-reranking-model.md) for serving a reranker the same way, or the README's
-"Hosting other models" section for the document-parsing model.
+See [Tutorial 3](tutorial-3-reranking-model.md) for serving a reranker the same way, or
+[Tutorial 5](tutorial-5-run-everything-together.md) for running the LLM, embedder, reranker, and
+parser all at once.

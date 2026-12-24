@@ -18,6 +18,8 @@ New to this box? Start with the tutorials:
   `Nemotron-3.5-Rerank-8B` and score a query/document pair.
 - [Tutorial 4: Serve a document-parsing model](docs/tutorial-4-document-parsing-model.md) — host
   `Nemotron-3.5-Parse` and parse a page image to text.
+- [Tutorial 5: Run everything together](docs/tutorial-5-run-everything-together.md) — launch the LLM,
+  embedder, reranker, and parser at once, and budget the shared memory pool across them.
 
 ## Why OpenAI-compatible?
 

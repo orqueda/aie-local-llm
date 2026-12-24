@@ -91,6 +91,7 @@ payload = {
         ],
     }],
     "max_tokens": 200,
+    "temperature": 0,
 }
 req = urllib.request.Request(
     "http://127.0.0.1:8012/v1/chat/completions",
@@ -101,8 +102,9 @@ print(urllib.request.urlopen(req).read().decode())
 PY
 ```
 
-The response's `choices[0].message.content` contains the parsed text — for this test image, something
-like `"Invoice Total:42.50 USD"`.
+The response's `choices[0].message.content` contains the parsed text — for this test image,
+`"Invoice Total:42.50 USD"`. `temperature: 0` matters here: without it, this model samples and can
+hallucinate unrelated preamble text around (or instead of) the actual page content.
 
 ## 3. Clean up
 
@@ -112,8 +114,8 @@ rm -rf /tmp/nemotron-parse-test
 ```
 
 ```bash
-uv run hf cache ls
-uv run hf cache rm model/nvidia/Nemotron-3.5-Parse --yes
+uvx --from 'huggingface_hub[cli]' hf cache ls
+uvx --from 'huggingface_hub[cli]' hf cache rm model/nvidia/Nemotron-3.5-Parse --yes
 ```
 
 ## Troubleshooting
@@ -126,8 +128,10 @@ uv run hf cache rm model/nvidia/Nemotron-3.5-Parse --yes
 | Server fails to load with an architecture/trust error | Image predates this model, or `--trust-remote-code` was dropped from `NEMOTRON_PARSE_EXTRA_ARGS` overrides | Don't override away `--trust-remote-code`; pull a newer `vllm/vllm-openai` tag if needed |
 | `docker logs` shows "sending unauthenticated requests to the HF Hub" | `HF_TOKEN` isn't set in `.env` | Set it in `.env` (see step 0), then `bash docker/stop.sh` and relaunch |
 | Response text is empty or cut off | `max_tokens` too low for the page's content | Raise `max_tokens` in the request |
+| Response contains unrelated preamble text, or doesn't match the page at all | Request omitted `"temperature": 0`, so the model sampled instead of decoding deterministically | Add `"temperature": 0` (step 2) |
 
 ## Next step
 
 See [Tutorial 2](tutorial-2-embedding-model.md) and [Tutorial 3](tutorial-3-reranking-model.md) for the
-embedder and reranker, or the README's "Hosting other models" section for all three at a glance.
+embedder and reranker, or [Tutorial 5](tutorial-5-run-everything-together.md) for running the LLM,
+embedder, reranker, and parser all at once.

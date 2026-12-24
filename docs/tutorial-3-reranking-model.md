@@ -80,8 +80,8 @@ bash docker/stop.sh
 ```
 
 ```bash
-uv run hf cache ls
-uv run hf cache rm model/nvidia/Nemotron-3.5-Rerank-8B-BF16 --yes
+uvx --from 'huggingface_hub[cli]' hf cache ls
+uvx --from 'huggingface_hub[cli]' hf cache rm model/nvidia/Nemotron-3.5-Rerank-8B-BF16 --yes
 ```
 
 The generated chat-template file is small and harmless to leave in place; remove it with
@@ -101,4 +101,5 @@ The generated chat-template file is small and harmless to leave in place; remove
 ## Next step
 
 See [Tutorial 4](tutorial-4-document-parsing-model.md) for serving the document-parsing model the same
-way, or [Tutorial 2](tutorial-2-embedding-model.md) for the embedder.
+way, or [Tutorial 5](tutorial-5-run-everything-together.md) for running the LLM, embedder, reranker,
+and parser all at once.
