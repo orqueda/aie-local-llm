@@ -188,8 +188,16 @@ Ports, context length and memory settings are environment variables too; see the
 DGX Spark's CPU and GPU share one memory pool, so `--gpu-memory-utilization` (vLLM) and
 `--mem-fraction-static` (SGLang) are fractions of the **whole machine's** memory, not of a separate GPU.
 The scripts default to `0.4`, which leaves room for other services; raise it only when nothing else needs
-the memory. llama.cpp allocates its KV cache up front from `LLAMACPP_CTX_SIZE`. Note that
-`docker stats` does not show memory a container allocates on the GPU; use `free -m` to see the real total.
+the memory. llama.cpp allocates its KV cache up front from `LLAMACPP_CTX_SIZE`. Note that `docker stats`
+does not show memory a container allocates on the GPU, and `nvidia-smi --query-gpu=memory.total` reports
+`N/A` on this unified-memory hardware. For how much a specific running container is using,
+`nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv` attributes usage per
+process. For the box's real total/used at a glance (including non-GPU usage), read `/proc/meminfo`
+directly:
+
+```bash
+watch -n1 "awk '/MemTotal/{t=\$2}/MemAvailable/{a=\$2}END{printf \"Used: %.1f GB / %.1f GB\n\",(t-a)/1048576,t/1048576}' /proc/meminfo"
+```
 
 The same applies to any other model hosted this way — see "Hosting other models" below.
 

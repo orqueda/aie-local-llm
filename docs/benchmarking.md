@@ -54,10 +54,15 @@ VLLM_EXTRA_ARGS="--kv-cache-dtype fp8 --reasoning-parser qwen3 --enable-auto-too
 ```
 
 Record the memory setting (`--gpu-memory-utilization`, `--mem-fraction-static` or llama.cpp's
-`--ctx-size`) with every result: it decides how much context fits. On this machine, `docker stats`
-does not include memory allocated on the GPU, so the script also records `free -m` and, where the
-kernel exposes it, memory pressure from `/proc/pressure/memory` (`psi_memory` in the result JSON,
-`psi_some_avg10` in `results.csv`) before and after each run.
+`--ctx-size`) with every result: it decides how much context fits. `docker stats` does not include
+memory allocated on the GPU, so the script also records `free -m` and, where the kernel exposes it,
+memory pressure from `/proc/pressure/memory` (`psi_memory` in the result JSON, `psi_some_avg10` in
+`results.csv`) before and after each run.
+
+For a live dashboard while a longer benchmark runs — on this DGX Spark or any other NVIDIA GPU system
+this repo gets deployed to — see [nv-monitor](https://github.com/wentbackward/nv-monitor): a dependency-
+free TUI/Prometheus exporter with GPU process-level memory breakdown and DGX Spark unified-memory
+awareness. Not required for `bench/serve_bench.py` itself, which records what it needs on its own.
 
 ## Results: Qwen3.8-27B on DGX Spark (November 2026)
 

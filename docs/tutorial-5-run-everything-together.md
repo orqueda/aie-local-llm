@@ -26,7 +26,16 @@ free -g              # see total/available memory before starting anything
 Launch the three auxiliary models before the chat LLM, and wait for each one to report healthy before
 starting the next. This isn't just tidiness — each engine measures how much memory is *actually* free
 on the device at the moment it starts (not just its own fraction in isolation), so a clean, sequential
-launch gives each one an accurate picture of what's already spoken for:
+launch gives each one an accurate picture of what's already spoken for.
+
+Optional: watch the running total in a second terminal while you launch each one, so you see the
+headroom shrink in real time rather than only checking at the end.
+`nvidia-smi --query-gpu=memory.total` reports `N/A` on this unified-memory hardware, so read
+`/proc/meminfo` directly instead:
+
+```bash
+watch -n1 "awk '/MemTotal/{t=\$2}/MemAvailable/{a=\$2}END{printf \"Used: %.1f GB / %.1f GB\n\",(t-a)/1048576,t/1048576}' /proc/meminfo"
+```
 
 ```bash
 cd aie-local-llm
@@ -43,10 +52,16 @@ bash docker/nemotron-rerank/run.sh
 until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8011/health | grep -q 200; do sleep 5; done
 echo "rerank ready"
 
-VLLM_MODEL=Qwen/Qwen3.5-9B bash docker/vllm/run.sh
+VLLM_MODEL=Qwen/Qwen3.5-9B \
+VLLM_EXTRA_ARGS='--reasoning-parser qwen3 --default-chat-template-kwargs {"enable_thinking":false}' \
+  bash docker/vllm/run.sh
 until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health | grep -q 200; do sleep 5; done
 echo "LLM ready"
 ```
+
+Same flags as [Tutorial 1](tutorial-1-run-a-local-llm.md#1-launch-vllm-with-this-model) — without them,
+`Qwen/Qwen3.5-9B` reasons by default, and every chat request in step 3 comes back with a long
+`<think>...</think>` block ahead of the actual answer.
 
 Confirm all four are up and still loopback-only:
 
@@ -57,27 +72,43 @@ docker ps --format '{{.Names}} {{.Ports}}'
 ## 2. Check the real memory budget
 
 ```bash
-nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv
+nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv   # per-process breakdown
+cat /proc/meminfo | awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}END{printf "Used: %.1f GB / %.1f GB\n",(t-a)/1048576,t/1048576}'   # box-wide total
 ```
 
-Measured on this box, with every script's own *default* `--gpu-memory-utilization` left untouched
-(parse `0.03`, embed `0.3`, rerank `0.3`, vLLM chat `0.4`) and `Qwen/Qwen3.5-9B` as the chat model:
+Measured on a quiet DGX Spark (no desktop session, nothing else running) with every script's own
+*default* `--gpu-memory-utilization` left untouched (parse `0.03`, embed `0.3`, rerank `0.3`, vLLM chat
+`0.4`) and `Qwen/Qwen3.5-9B` as the chat model:
 
 | Service | Measured usage |
 |---|---|
 | Parser | ~2.9 GB |
 | Embedder | ~17.1 GB |
 | Reranker | ~17.1 GB |
-| Chat LLM | ~47.4 GB |
-| **Total** | **~84.5 GB of ~121.69 GB** |
+| Chat LLM | ~47-52 GB |
+| **Total** | **~84-89 GB of ~121.69 GB** |
 
-That leaves roughly **37 GB** of headroom for the host OS, other local services on this box, and some
-margin — no script's default needed raising to make all four fit together, as long as they're launched
-in this order. If you swap in a bigger chat model (e.g. this project's NVFP4-quantized 27B default),
-redo this measurement — its footprint is a different shape (less raw weight, more room used by KV
-cache at a given `--max-model-len`) and may leave much less headroom; lower
-`VLLM_GPU_MEMORY_UTILIZATION` if the chat engine fails to start or `nvidia-smi` shows the total
-creeping close to the box's full pool.
+The chat LLM's own figure isn't a fixed point: `--gpu-memory-utilization` sizes the KV cache from
+whatever's *actually free* the moment vLLM profiles startup, not a fixed byte target, so it varies by a
+few GB run to run depending on exactly what else is resident at that instant. Treat the table as a
+ballpark, not an exact budget.
+
+**Two things that `nvidia-smi --query-compute-apps` alone won't show you:**
+
+1. **Summing its rows undercounts the real total.** On a desktop box (running a GUI session, browser,
+   or other host processes alongside these containers) `/proc/meminfo`'s total can run well above the
+   sum of the four `nvidia-smi` rows — 10-15 GB higher isn't unusual. Trust the `/proc/meminfo` number
+   from step 2 for real headroom, not the GPU-process sum.
+2. **Watch swap, not just "used."** `free -g`'s `swap` column and `vmstat 1`'s `si`/`so` columns (swap
+   in/out, KB/s) tell you whether the box is actually under pressure. A shared/desktop host leaves much
+   less than the ~37 GB headroom measured above — tight enough, in one real run here, to push ~13 GB
+   into swap with active swap-in traffic, even though no single container failed to start.
+
+If you swap in a bigger chat model (e.g. this project's NVFP4-quantized 27B default), redo this
+measurement — its footprint is a different shape (less raw weight, more room used by KV cache at a
+given `--max-model-len`) and may leave much less headroom; lower `VLLM_GPU_MEMORY_UTILIZATION` if the
+chat engine fails to start, if `nvidia-smi` shows the total creeping close to the box's full pool, or if
+you see swap climbing per the note above.
 
 ## 3. Confirm each one still works, concurrently
 
@@ -105,6 +136,23 @@ or crashed once all four were sharing the memory pool, not just that each one ca
 
 ## 4. Clean up
 
+To free memory from one service without touching the others — e.g. after confirming all four work and
+you only need the chat LLM for now — stop it by name; each container was started with `--rm`, so
+stopping it also removes it, no extra step needed:
+
+```bash
+docker stop aie-local-llm-nemotron-parse    # parser (8012)
+docker stop aie-local-llm-nemotron-embed    # embedder (8010)
+docker stop aie-local-llm-nemotron-rerank   # reranker (8011)
+docker stop aie-local-llm-vllm              # chat LLM (8000)
+```
+
+Recheck `docker ps --format '{{.Names}}'` and the memory budget (step 2) after each one if you're
+freeing memory for a specific reason, e.g. before raising another service's
+`--gpu-memory-utilization`.
+
+To stop everything at once instead:
+
 ```bash
 kill %1   # stop the gateway started with `&` in step 3, if still running
 bash docker/stop.sh
@@ -121,6 +169,8 @@ don't need them again soon.
 | `nvidia-smi --query-compute-apps` total is close to the full pool with nothing obviously wrong yet | Little headroom left for host OS / other local services on this box | Stop a service you're not actively using, or lower one or more `--gpu-memory-utilization` values |
 | Everything starts, but the chat LLM is slower or drops `max_model_len` | Less KV-cache budget than when it runs alone, since the other three models already claimed part of the pool | Expected trade-off of running concurrently; raise `VLLM_GPU_MEMORY_UTILIZATION` if there's still headroom per step 2, or lower `VLLM_MAX_MODEL_LEN` |
 | One container fails to start with the others already running, but starts fine alone | Confirms a genuine budget conflict, not a config error | Stop everything (`bash docker/stop.sh`), relaunch in the order from step 1, re-measure after each one |
+| All four containers start fine, but `free -g`'s `swap` column is nonzero and `vmstat 1`'s `si`/`so` columns show ongoing traffic | Real headroom is smaller than the ~37 GB measured on a quiet box — common on a desktop/shared host with a GUI session or other local services also running (see step 2) | Close other apps, stop a service you're not using, or lower one or more `--gpu-memory-utilization` values; re-check `vmstat` after |
+| Chat LLM's response in step 3 is long and full of `<think>...</think>` reasoning text | Launched without the `--reasoning-parser qwen3 --default-chat-template-kwargs '{"enable_thinking":false}'` flags from step 1 | Relaunch with those flags (step 1); raising `max_tokens` instead just returns a longer version of the same reasoning |
 
 ## Next step
 

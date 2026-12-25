@@ -24,11 +24,12 @@ NEMOTRON_PARSE_PORT=${NEMOTRON_PARSE_PORT:-8012}
 NEMOTRON_PARSE_MAX_MODEL_LEN=${NEMOTRON_PARSE_MAX_MODEL_LEN:-16384}
 # BF16 weights alone are ~2.5 GB — far smaller than the embed/rerank pair. --gpu-memory-utilization is a
 # fraction of this box's *entire* unified memory pool (~121 GiB, confirmed via the server's own startup
-# log, even though "nvidia-smi --query-gpu=memory.total" itself reports N/A on this hardware) — so a
-# fraction that's sane on a normal 24-80 GB dedicated GPU (e.g. 0.15) reserves a wildly oversized
-# KV-cache budget here and inflates measured usage well past the claimed footprint (observed: 17.9 GB at
-# 0.15, vs. the ~2-4 GB NVIDIA quotes). Measured actual usage at 0.03 is ~2.8 GB, matching the claim;
-# raise this if serving real concurrent traffic needs more KV cache headroom.
+# log, even though "nvidia-smi --query-gpu=memory.total" itself reports N/A on this hardware — read
+# /proc/meminfo directly instead, see the README's "Memory settings" section) — so a fraction that's sane
+# on a normal 24-80 GB dedicated GPU (e.g. 0.15) reserves a wildly oversized KV-cache budget here and
+# inflates measured usage well past the claimed footprint (observed: 17.9 GB at 0.15, vs. the ~2-4 GB
+# NVIDIA quotes). Measured actual usage at 0.03 is ~2.8 GB, matching the claim; raise this if serving real
+# concurrent traffic needs more KV cache headroom.
 NEMOTRON_PARSE_GPU_MEMORY_UTILIZATION=${NEMOTRON_PARSE_GPU_MEMORY_UTILIZATION:-0.03}
 NEMOTRON_PARSE_EXTRA_ARGS=${NEMOTRON_PARSE_EXTRA_ARGS:-}
 
