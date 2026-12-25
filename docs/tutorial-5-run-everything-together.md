@@ -93,6 +93,10 @@ whatever's *actually free* the moment vLLM profiles startup, not a fixed byte ta
 few GB run to run depending on exactly what else is resident at that instant. Treat the table as a
 ballpark, not an exact budget.
 
+These are at-rest figures. Under heavy load the embedder grew to ~25 GB and the reranker to ~29 GB
+(each measured with large batches while the other services were idle), about 20 GB more than the table. Leave room for that if all
+services will be busy.
+
 **Two things that `nvidia-smi --query-compute-apps` alone won't show you:**
 
 1. **Summing its rows undercounts the real total.** On a desktop box (running a GUI session, browser,
@@ -120,15 +124,14 @@ curl http://127.0.0.1:9100/v1/chat/completions -X POST -H "Content-Type: applica
 
 # Embedder
 curl -X POST http://127.0.0.1:8010/v1/embeddings -H "Content-Type: application/json" \
-  -d '{"model":"nvidia/Nemotron-3.5-Embed-8B-BF16","input":["test"]}'
+  -d '{"model":"nvidia/Nemotron-3.5-Embed-8B-BF16","input":["query: test"],"add_special_tokens":false}'
 
 # Reranker
 curl -X POST http://127.0.0.1:8011/classify -H "Content-Type: application/json" \
   -d '{"model":"nvidia/Nemotron-3.5-Rerank-8B-BF16","messages":[{"role":"query","content":[{"type":"text","text":"q"}]},{"role":"document","content":[{"type":"text","text":"d"}]}],"add_special_tokens":false,"use_activation":false}'
 
-# Parser
-curl -X POST http://127.0.0.1:8012/v1/chat/completions -H "Content-Type: application/json" \
-  -d '{"model":"nvidia/Nemotron-3.5-Parse","messages":[{"role":"user","content":[{"type":"text","text":"Say OK."}]}],"max_tokens":10,"temperature":0}'
+# Parser (a real request needs a page image: see Tutorial 4, step 2)
+curl http://127.0.0.1:8012/v1/models
 ```
 
 Each should return a normal response — the point of this step is confirming none of the four degraded

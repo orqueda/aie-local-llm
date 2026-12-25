@@ -1,0 +1,135 @@
+{
+  "service": "embed",
+  "label": "embed-8b-bf16-batch128",
+  "model": "nvidia/Nemotron-3.5-Embed-8B-BF16",
+  "config": {
+    "base_url": "http://127.0.0.1:8010/v1",
+    "model": "nvidia/Nemotron-3.5-Embed-8B-BF16",
+    "label": "embed-8b-bf16-batch128",
+    "container": "aie-local-llm-nemotron-embed",
+    "seed": 1234,
+    "repeats": 3,
+    "timeout_s": 600.0,
+    "n_items": 256,
+    "batch_sizes": [
+      128
+    ],
+    "worker_counts": [
+      1,
+      4,
+      16
+    ],
+    "passage_words": 200
+  },
+  "started_at": "2026-12-25T09:37:22-0800",
+  "identity": {
+    "container": "aie-local-llm-nemotron-embed",
+    "image": "vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34",
+    "image_digest": "sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34",
+    "server_flags": [
+      "nvidia/Nemotron-3.5-Embed-8B-BF16",
+      "--dtype",
+      "bfloat16",
+      "--max-model-len",
+      "32768",
+      "--compilation-config",
+      "{\"compile_mm_encoder\":true}",
+      "--chat-template-content-format",
+      "openai",
+      "--gpu-memory-utilization",
+      "0.3",
+      "--served-model-name",
+      "nvidia/Nemotron-3.5-Embed-8B-BF16"
+    ],
+    "load_seconds": 94.1,
+    "vllm_version": "0.32.0",
+    "model_revision": {
+      "revision": "a9e9f4e2bcfbebc07bfc37f415e90ec88e3ed894",
+      "source": "local cache refs/main"
+    }
+  },
+  "memory_before": {
+    "host_used_mib": 40149,
+    "host_available_mib": 84458,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.0,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.0
+    }
+  },
+  "gpu_memory_mib": 24990,
+  "unit": "passages",
+  "grid": [
+    {
+      "batch_size": 128,
+      "workers": 1,
+      "repeats": 3,
+      "valid_requests": 6,
+      "truncated": 0,
+      "items_per_s": 22.71,
+      "items_per_s_min": 22.45,
+      "items_per_s_max": 22.81,
+      "tokens_per_s": 4983.8,
+      "completion_tokens_per_s": null,
+      "latency_p50_s": 5.669,
+      "latency_p95_s": 5.708
+    },
+    {
+      "batch_size": 128,
+      "workers": 4,
+      "repeats": 3,
+      "valid_requests": 12,
+      "truncated": 0,
+      "items_per_s": 23.14,
+      "items_per_s_min": 23.05,
+      "items_per_s_max": 23.33,
+      "tokens_per_s": 5077.06,
+      "completion_tokens_per_s": null,
+      "latency_p50_s": 16.318,
+      "latency_p95_s": 22.163
+    },
+    {
+      "batch_size": 128,
+      "workers": 16,
+      "repeats": 3,
+      "valid_requests": 48,
+      "truncated": 0,
+      "items_per_s": 23.16,
+      "items_per_s_min": 23.15,
+      "items_per_s_max": 23.29,
+      "tokens_per_s": 5080.52,
+      "completion_tokens_per_s": null,
+      "latency_p50_s": 48.596,
+      "latency_p95_s": 86.606
+    }
+  ],
+  "memory_after": {
+    "host_used_mib": 40767,
+    "host_available_mib": 83840,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.0,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.0
+    }
+  },
+  "gpu_memory_mib_after": 24990,
+  "input_type_check": {
+    "query_prefix_escaped_min_cosine": 0.99998,
+    "query_prefix_only_min_cosine": 0.37373,
+    "passage_prefix_escaped_min_cosine": 1.0,
+    "passage_prefix_only_min_cosine": 0.67194
+  },
+  "quality": {
+    "recall@1": 1.0,
+    "recall@5": 1.0,
+    "mrr": 1.0,
+    "ndcg@10": 1.0
+  },
+  "dataset_sha256": "6b280fe4308f7495a9464e4dfa138f4d9c8d4962fa1ad229e43db92d138b8e10"
+}

@@ -1,0 +1,215 @@
+{
+  "description": "Hand-written synthetic retrieval set. Every place, rule and number is invented. Each query has one correct passage; the other passages of its topic are near misses (a different number, name, time or condition) and passages of other topics are unrelated. Queries avoid the wording of their answer.",
+  "topics": [
+    {
+      "name": "library-loans",
+      "passages": [
+        {"id": "lib-1", "text": "At the Maple Hill Library, adult members may keep borrowed books for 21 days."},
+        {"id": "lib-2", "text": "At the Maple Hill Library, adult members may keep borrowed DVDs for 7 days."},
+        {"id": "lib-3", "text": "At the Maple Hill Library, members under twelve may keep borrowed books for 28 days."},
+        {"id": "lib-4", "text": "The Maple Hill Library charges 25 cents for each day a book is overdue."},
+        {"id": "lib-5", "text": "At the Cedar Point Library, adult members may keep borrowed books for 14 days."},
+        {"id": "lib-6", "text": "A Maple Hill book loan can be renewed once for a further 21 days, unless another member has reserved the book."},
+        {"id": "lib-7", "text": "The Maple Hill Library charges 1 dollar for each day a DVD is overdue."},
+        {"id": "lib-8", "text": "Reference books at the Maple Hill Library cannot be taken out of the building."}
+      ],
+      "queries": [
+        {"id": "lib-q1", "text": "My nine-year-old just joined Maple Hill. When is their novel due back?", "relevant": ["lib-3"]},
+        {"id": "lib-q2", "text": "What happens to my wallet if a film disc goes back to Maple Hill late?", "relevant": ["lib-7"]},
+        {"id": "lib-q3", "text": "Can I hang on to a Maple Hill title for longer when someone else is waiting for it?", "relevant": ["lib-6"]}
+      ]
+    },
+    {
+      "name": "bike-rental",
+      "passages": [
+        {"id": "bike-1", "text": "Harbor Wheels rents city bikes for 12 dollars per day."},
+        {"id": "bike-2", "text": "Harbor Wheels rents electric bikes for 35 dollars per day."},
+        {"id": "bike-3", "text": "Harbor Wheels rents city bikes for 4 dollars per hour."},
+        {"id": "bike-4", "text": "Harbor Wheels takes a refundable deposit of 150 dollars for each electric bike."},
+        {"id": "bike-5", "text": "Harbor Wheels takes a refundable deposit of 50 dollars for each city bike."},
+        {"id": "bike-6", "text": "Harbor Wheels rents electric bikes for 9 dollars per hour."},
+        {"id": "bike-7", "text": "Harbor Wheels charges 20 dollars if a rented bike is returned after closing time."},
+        {"id": "bike-8", "text": "Harbor Wheels rents child seats for 5 dollars per day."}
+      ],
+      "queries": [
+        {"id": "bike-q1", "text": "I only need a pedal-assist bicycle for sixty minutes. What will Harbor Wheels ask me to pay?", "relevant": ["bike-6"]},
+        {"id": "bike-q2", "text": "How much is held back and handed back later if I take an ordinary bicycle with no motor?", "relevant": ["bike-5"]},
+        {"id": "bike-q3", "text": "Is there a penalty for dropping my ride off once the shop has shut?", "relevant": ["bike-7"]}
+      ]
+    },
+    {
+      "name": "greenhouse",
+      "passages": [
+        {"id": "green-1", "text": "Water the tomato seedlings in greenhouse A every morning with 200 millilitres per tray."},
+        {"id": "green-2", "text": "Water the basil seedlings in greenhouse A every other morning with 120 millilitres per tray."},
+        {"id": "green-3", "text": "Water the tomato seedlings in greenhouse B every evening with 300 millilitres per tray."},
+        {"id": "green-4", "text": "Keep greenhouse A between 18 and 24 degrees Celsius during the day."},
+        {"id": "green-5", "text": "Keep greenhouse B between 15 and 20 degrees Celsius during the day."},
+        {"id": "green-6", "text": "Keep greenhouse A between 12 and 16 degrees Celsius at night."},
+        {"id": "green-7", "text": "Feed the tomato plants in greenhouse A once a week after they have been moved into pots."},
+        {"id": "green-8", "text": "Do not water seedlings in either greenhouse while the foggers are running."}
+      ],
+      "queries": [
+        {"id": "green-q1", "text": "After dark, how chilly is the first house, A, allowed to get?", "relevant": ["green-6"]},
+        {"id": "green-q2", "text": "How often do the young herbs in house A need a drink?", "relevant": ["green-2"]},
+        {"id": "green-q3", "text": "When should I hold off giving the young plants any moisture at all?", "relevant": ["green-8"]}
+      ]
+    },
+    {
+      "name": "ferry",
+      "passages": [
+        {"id": "ferry-1", "text": "On weekdays the last ferry from Port Alder to Gull Island leaves at 21:15."},
+        {"id": "ferry-2", "text": "On weekends the last ferry from Port Alder to Gull Island leaves at 23:00."},
+        {"id": "ferry-3", "text": "On weekdays the last ferry from Gull Island back to Port Alder leaves at 22:00."},
+        {"id": "ferry-4", "text": "On weekdays the first ferry from Port Alder to Gull Island leaves at 06:30."},
+        {"id": "ferry-5", "text": "A car ticket on the Gull Island ferry costs 18 euros one way."},
+        {"id": "ferry-6", "text": "On weekends the last ferry from Gull Island back to Port Alder leaves at 23:40."},
+        {"id": "ferry-7", "text": "A foot passenger ticket on the Gull Island ferry costs 6 euros return."},
+        {"id": "ferry-8", "text": "On public holidays the Gull Island ferry follows the weekend timetable, except on 1 January, when it does not run."}
+      ],
+      "queries": [
+        {"id": "ferry-q1", "text": "I'm lingering on Gull Island on a Sunday night. When does the final boat to Port Alder go?", "relevant": ["ferry-6"]},
+        {"id": "ferry-q2", "text": "What do I pay to travel there and back without a vehicle?", "relevant": ["ferry-7"]},
+        {"id": "ferry-q3", "text": "Will any boats sail to the island on New Year's Day?", "relevant": ["ferry-8"]}
+      ]
+    },
+    {
+      "name": "warehouse-safety",
+      "passages": [
+        {"id": "ware-1", "text": "Forklifts inside the Northgate warehouse must not exceed 8 kilometres per hour."},
+        {"id": "ware-2", "text": "Forklifts in the Northgate loading yard must not exceed 15 kilometres per hour."},
+        {"id": "ware-3", "text": "Full pallets in the Northgate warehouse may be stacked no more than three high."},
+        {"id": "ware-4", "text": "Empty pallets at Northgate may be stacked no more than ten high."},
+        {"id": "ware-5", "text": "Visitors to the Northgate warehouse must wear a high-visibility vest and safety shoes."},
+        {"id": "ware-6", "text": "Pedestrian walkways in the Northgate warehouse must be kept at least 1.2 metres clear."},
+        {"id": "ware-7", "text": "Northgate forklift drivers must renew their operator training every three years."},
+        {"id": "ware-8", "text": "Visitors to the Northgate office block need only sign in at reception; no protective clothing is required."}
+      ],
+      "queries": [
+        {"id": "ware-q1", "text": "How fast may a lift truck be driven outdoors, where the lorries are filled?", "relevant": ["ware-2"]},
+        {"id": "ware-q2", "text": "I'm only dropping by the admin building. Do I have to put on any special gear?", "relevant": ["ware-8"]},
+        {"id": "ware-q3", "text": "How many laden platforms may sit on top of one another?", "relevant": ["ware-3"]}
+      ]
+    },
+    {
+      "name": "museum-tickets",
+      "passages": [
+        {"id": "mus-1", "text": "Adult admission to the Riverside Clock Museum is 14 pounds."},
+        {"id": "mus-2", "text": "Student admission to the Riverside Clock Museum is 9 pounds with a valid card."},
+        {"id": "mus-3", "text": "Children under six enter the Riverside Clock Museum free of charge."},
+        {"id": "mus-4", "text": "The Riverside Clock Museum is closed on Mondays, except on public holidays."},
+        {"id": "mus-5", "text": "The Riverside Clock Museum stays open until 20:00 on the first Thursday of each month."},
+        {"id": "mus-6", "text": "Admission to the Riverside Clock Museum's temporary exhibitions costs 5 pounds on top of the entry ticket."},
+        {"id": "mus-7", "text": "The Riverside Clock Museum normally closes at 17:00."},
+        {"id": "mus-8", "text": "Guided tours of the Riverside Clock Museum's tower start at 11:00 and are limited to twelve people."}
+      ],
+      "queries": [
+        {"id": "mus-q1", "text": "Do I need to buy a ticket for my five-year-old to see the timepieces?", "relevant": ["mus-3"]},
+        {"id": "mus-q2", "text": "Can we go round the clock collection on a Monday that happens to be a bank holiday?", "relevant": ["mus-4"]},
+        {"id": "mus-q3", "text": "On an ordinary Wednesday, by what hour do I have to leave the clock collection?", "relevant": ["mus-7"]}
+      ]
+    },
+    {
+      "name": "pool",
+      "passages": [
+        {"id": "pool-1", "text": "Lane swimming at the Birchfield pool runs from 06:00 to 09:00 on weekdays."},
+        {"id": "pool-2", "text": "Family swimming at the Birchfield pool runs from 14:00 to 17:00 on Saturdays."},
+        {"id": "pool-3", "text": "The Birchfield main pool water is kept at 27 degrees Celsius."},
+        {"id": "pool-4", "text": "The Birchfield teaching pool water is kept at 31 degrees Celsius."},
+        {"id": "pool-5", "text": "Children under eight must be accompanied by an adult in the water at the Birchfield pool."},
+        {"id": "pool-6", "text": "Adult-only swimming at the Birchfield pool runs from 20:00 to 21:30 on Fridays."},
+        {"id": "pool-7", "text": "Lane swimming at the Birchfield pool runs from 08:00 to 10:00 on Sundays."},
+        {"id": "pool-8", "text": "Swimming lessons at the Birchfield teaching pool run from 16:00 to 18:00 on Tuesdays."}
+      ],
+      "queries": [
+        {"id": "pool-q1", "text": "I like to plough up and down on a Sunday at Birchfield. What are my hours?", "relevant": ["pool-7"]},
+        {"id": "pool-q2", "text": "Is my seven-year-old allowed in at Birchfield without a grown-up?", "relevant": ["pool-5"]}
+      ]
+    },
+    {
+      "name": "apartment-heating",
+      "passages": [
+        {"id": "heat-1", "text": "In the Linden Court apartments, central heating is switched on from 1 October."},
+        {"id": "heat-2", "text": "In the Linden Court apartments, central heating is switched off on 30 April."},
+        {"id": "heat-3", "text": "Linden Court radiators that stay cold at the top should be bled with the key kept in the meter cupboard."},
+        {"id": "heat-4", "text": "Linden Court residents report a complete heating failure to the duty engineer on extension 41."},
+        {"id": "heat-5", "text": "Linden Court residents report water leaks to the building manager on extension 14."},
+        {"id": "heat-6", "text": "If a Linden Court radiator is cold at the bottom but hot at the top, ask the building manager to have the system flushed."},
+        {"id": "heat-7", "text": "Between 23:00 and 05:00 the Linden Court heating is turned down to 16 degrees Celsius."},
+        {"id": "heat-8", "text": "The hot water in Linden Court stays on all year, including when the central heating is off."}
+      ],
+      "queries": [
+        {"id": "heat-q1", "text": "The upper part of my radiator is toasty but the lower part is stone cold. What should I do?", "relevant": ["heat-6"]},
+        {"id": "heat-q2", "text": "Will I still be able to take a warm shower in July at Linden Court?", "relevant": ["heat-8"]}
+      ]
+    },
+    {
+      "name": "coffee-machine",
+      "passages": [
+        {"id": "coffee-1", "text": "Descale the Orion office coffee machine once every two months."},
+        {"id": "coffee-2", "text": "Replace the water filter of the Orion office coffee machine once every six months."},
+        {"id": "coffee-3", "text": "Clean the milk frother of the Orion coffee machine at the end of every day."},
+        {"id": "coffee-4", "text": "A blinking red light on the Orion coffee machine means the drip tray is full."},
+        {"id": "coffee-5", "text": "A blinking blue light on the Orion coffee machine means the water tank is empty."},
+        {"id": "coffee-6", "text": "A steady red light on the Orion coffee machine means it needs descaling."},
+        {"id": "coffee-7", "text": "Clean the brew group of the Orion coffee machine once a week."},
+        {"id": "coffee-8", "text": "Do not put the Orion coffee machine's water tank in the dishwasher."}
+      ],
+      "queries": [
+        {"id": "coffee-q1", "text": "The Orion's scarlet lamp is lit and not flashing. What is it asking me to do?", "relevant": ["coffee-6"]},
+        {"id": "coffee-q2", "text": "How regularly should limescale be removed from the Orion?", "relevant": ["coffee-1"]}
+      ]
+    },
+    {
+      "name": "hotel-cancellation",
+      "passages": [
+        {"id": "hotel-1", "text": "Standard rooms at the Amber Lodge can be cancelled free of charge up to 48 hours before arrival."},
+        {"id": "hotel-2", "text": "Suites at the Amber Lodge can be cancelled free of charge up to seven days before arrival."},
+        {"id": "hotel-3", "text": "Advance purchase rates at the Amber Lodge are not refundable, but the dates can be changed once."},
+        {"id": "hotel-4", "text": "Check-in at the Amber Lodge starts at 15:00."},
+        {"id": "hotel-5", "text": "Check-out at the Amber Lodge is by 11:00."},
+        {"id": "hotel-6", "text": "Amber Lodge guests can pay 20 euros to stay in their room until 14:00 on the day they leave."},
+        {"id": "hotel-7", "text": "Standard rooms cancelled later than 48 hours before arrival at the Amber Lodge are charged one night."},
+        {"id": "hotel-8", "text": "Group bookings of five or more rooms at the Amber Lodge must be cancelled 30 days before arrival to avoid a fee."}
+      ],
+      "queries": [
+        {"id": "hotel-q1", "text": "We reserved six rooms for our team at Amber Lodge. What is the latest we can call it off for free?", "relevant": ["hotel-8"]},
+        {"id": "hotel-q2", "text": "I took the cheaper prepaid deal at Amber Lodge and can't make it. Is there anything I can still do?", "relevant": ["hotel-3"]}
+      ]
+    },
+    {
+      "name": "school-cafeteria",
+      "passages": [
+        {"id": "cafe-1", "text": "The Fairview School cafeteria serves a vegetarian hot lunch every day."},
+        {"id": "cafe-2", "text": "The Fairview School cafeteria serves fish only on Fridays."},
+        {"id": "cafe-3", "text": "Lunch at Fairview School costs 3.20 francs for pupils."},
+        {"id": "cafe-4", "text": "Lunch at Fairview School costs 5.50 francs for staff."},
+        {"id": "cafe-5", "text": "Fairview School does not allow nuts in the cafeteria or in packed lunches."},
+        {"id": "cafe-6", "text": "Pupils from families receiving the Fairview bursary pay nothing for lunch."},
+        {"id": "cafe-7", "text": "Visitors eating in the Fairview School cafeteria pay 8 francs for lunch."},
+        {"id": "cafe-8", "text": "Fairview School serves a vegan hot lunch only on Wednesdays."}
+      ],
+      "queries": [
+        {"id": "cafe-q1", "text": "What does a Fairview teacher hand over for a midday meal?", "relevant": ["cafe-4"]},
+        {"id": "cafe-q2", "text": "My daughter at Fairview eats no animal products at all. Which day is there a cooked meal for her?", "relevant": ["cafe-8"]}
+      ]
+    },
+    {
+      "name": "parking-permit",
+      "passages": [
+        {"id": "park-1", "text": "A resident parking permit in Elm Ward costs 60 dollars a year for the first car."},
+        {"id": "park-2", "text": "A resident parking permit in Elm Ward costs 120 dollars a year for a second car."},
+        {"id": "park-3", "text": "Visitor parking vouchers in Elm Ward cost 2 dollars each and are valid for one day."},
+        {"id": "park-4", "text": "Elm Ward resident parking restrictions apply from 08:00 to 18:00, Monday to Saturday."},
+        {"id": "park-5", "text": "A resident parking permit in Oak Ward costs 45 dollars a year for the first car."},
+        {"id": "park-6", "text": "Electric cars registered in Elm Ward receive the resident parking permit free."},
+        {"id": "park-7", "text": "Elm Ward residents with a disability badge may park in resident bays without a permit."},
+        {"id": "park-8", "text": "Elm Ward households may hold no more than two resident parking permits."}
+      ],
+      "queries": [
+        {"id": "park-q1", "text": "We live in Elm Ward and our only car runs on a battery. What will the annual permit set us back?", "relevant": ["park-6"]},
+        {"id": "park-q2", "text": "Can I leave my car in an Elm Ward residents' space on a Sunday without paying?", "relevant": ["park-4"]}
+      ]
+    }
+  ]
+}

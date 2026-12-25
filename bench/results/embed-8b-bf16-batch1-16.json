@@ -1,0 +1,179 @@
+{
+  "service": "embed",
+  "label": "embed-8b-bf16-batch1-16",
+  "model": "nvidia/Nemotron-3.5-Embed-8B-BF16",
+  "config": {
+    "base_url": "http://127.0.0.1:8010/v1",
+    "model": "nvidia/Nemotron-3.5-Embed-8B-BF16",
+    "label": "embed-8b-bf16-batch1-16",
+    "container": "aie-local-llm-nemotron-embed",
+    "seed": 1234,
+    "repeats": 3,
+    "timeout_s": 600.0,
+    "n_items": 256,
+    "batch_sizes": [
+      1,
+      16
+    ],
+    "worker_counts": [
+      1,
+      4,
+      16
+    ],
+    "passage_words": 200
+  },
+  "started_at": "2026-12-25T09:29:35-0800",
+  "identity": {
+    "container": "aie-local-llm-nemotron-embed",
+    "image": "vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34",
+    "image_digest": "sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34",
+    "server_flags": [
+      "nvidia/Nemotron-3.5-Embed-8B-BF16",
+      "--dtype",
+      "bfloat16",
+      "--max-model-len",
+      "32768",
+      "--compilation-config",
+      "{\"compile_mm_encoder\":true}",
+      "--chat-template-content-format",
+      "openai",
+      "--gpu-memory-utilization",
+      "0.3",
+      "--served-model-name",
+      "nvidia/Nemotron-3.5-Embed-8B-BF16"
+    ],
+    "load_seconds": 94.1,
+    "vllm_version": "0.32.0",
+    "model_revision": {
+      "revision": "a9e9f4e2bcfbebc07bfc37f415e90ec88e3ed894",
+      "source": "local cache refs/main"
+    }
+  },
+  "memory_before": {
+    "host_used_mib": 32195,
+    "host_available_mib": 92412,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.0,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.0
+    }
+  },
+  "gpu_memory_mib": 17110,
+  "unit": "passages",
+  "grid": [
+    {
+      "batch_size": 1,
+      "workers": 1,
+      "repeats": 3,
+      "valid_requests": 768,
+      "truncated": 0,
+      "items_per_s": 10.0,
+      "items_per_s_min": 9.96,
+      "items_per_s_max": 10.1,
+      "tokens_per_s": 2194.74,
+      "completion_tokens_per_s": null,
+      "latency_p50_s": 0.1,
+      "latency_p95_s": 0.102
+    },
+    {
+      "batch_size": 1,
+      "workers": 4,
+      "repeats": 3,
+      "valid_requests": 768,
+      "truncated": 0,
+      "items_per_s": 16.44,
+      "items_per_s_min": 16.42,
+      "items_per_s_max": 16.44,
+      "tokens_per_s": 3606.57,
+      "completion_tokens_per_s": null,
+      "latency_p50_s": 0.243,
+      "latency_p95_s": 0.248
+    },
+    {
+      "batch_size": 1,
+      "workers": 16,
+      "repeats": 3,
+      "valid_requests": 768,
+      "truncated": 0,
+      "items_per_s": 21.56,
+      "items_per_s_min": 21.55,
+      "items_per_s_max": 21.57,
+      "tokens_per_s": 4730.92,
+      "completion_tokens_per_s": null,
+      "latency_p50_s": 0.739,
+      "latency_p95_s": 0.775
+    },
+    {
+      "batch_size": 16,
+      "workers": 1,
+      "repeats": 3,
+      "valid_requests": 48,
+      "truncated": 0,
+      "items_per_s": 19.85,
+      "items_per_s_min": 19.63,
+      "items_per_s_max": 19.92,
+      "tokens_per_s": 4355.97,
+      "completion_tokens_per_s": null,
+      "latency_p50_s": 0.806,
+      "latency_p95_s": 0.84
+    },
+    {
+      "batch_size": 16,
+      "workers": 4,
+      "repeats": 3,
+      "valid_requests": 48,
+      "truncated": 0,
+      "items_per_s": 22.99,
+      "items_per_s_min": 22.83,
+      "items_per_s_max": 23.66,
+      "tokens_per_s": 5043.92,
+      "completion_tokens_per_s": null,
+      "latency_p50_s": 2.781,
+      "latency_p95_s": 2.832
+    },
+    {
+      "batch_size": 16,
+      "workers": 16,
+      "repeats": 3,
+      "valid_requests": 48,
+      "truncated": 0,
+      "items_per_s": 23.56,
+      "items_per_s_min": 23.46,
+      "items_per_s_max": 23.62,
+      "tokens_per_s": 5169.7,
+      "completion_tokens_per_s": null,
+      "latency_p50_s": 6.688,
+      "latency_p95_s": 10.864
+    }
+  ],
+  "memory_after": {
+    "host_used_mib": 38432,
+    "host_available_mib": 86174,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.0,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.0
+    }
+  },
+  "gpu_memory_mib_after": 23198,
+  "input_type_check": {
+    "query_prefix_escaped_min_cosine": 0.99998,
+    "query_prefix_only_min_cosine": 0.37373,
+    "passage_prefix_escaped_min_cosine": 1.0,
+    "passage_prefix_only_min_cosine": 0.67194
+  },
+  "quality": {
+    "recall@1": 1.0,
+    "recall@5": 1.0,
+    "mrr": 1.0,
+    "ndcg@10": 1.0
+  },
+  "saved_reference": "bench/results/references/embed-8b-bf16.json",
+  "dataset_sha256": "6b280fe4308f7495a9464e4dfa138f4d9c8d4962fa1ad229e43db92d138b8e10"
+}

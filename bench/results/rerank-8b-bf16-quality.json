@@ -1,0 +1,101 @@
+{
+  "service": "rerank",
+  "label": "rerank-8b-bf16-quality",
+  "model": "nvidia/Nemotron-3.5-Rerank-8B-BF16",
+  "config": {
+    "base_url": "http://127.0.0.1:8011/v1",
+    "model": "nvidia/Nemotron-3.5-Rerank-8B-BF16",
+    "label": "rerank-8b-bf16-quality",
+    "container": "aie-local-llm-nemotron-rerank",
+    "seed": 1234,
+    "repeats": 3,
+    "timeout_s": 600.0,
+    "n_items": 256,
+    "concurrencies": [
+      1,
+      8,
+      32
+    ],
+    "batched_sizes": [
+      8,
+      32,
+      64
+    ],
+    "batched_in_flight": [
+      4,
+      8
+    ],
+    "passage_words": 200,
+    "query": "What is the deductible for the health plan?",
+    "chat_template": "docker/nemotron-rerank/.generated/reranker_chat_template.jinja"
+  },
+  "started_at": "2026-12-25T13:52:07-0800",
+  "identity": {
+    "container": "aie-local-llm-nemotron-rerank",
+    "image": "vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34",
+    "image_digest": "sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34",
+    "server_flags": [
+      "nvidia/Nemotron-3.5-Rerank-8B-BF16",
+      "--served-model-name",
+      "nvidia/Nemotron-3.5-Rerank-8B-BF16",
+      "--runner",
+      "pooling",
+      "--dtype",
+      "bfloat16",
+      "--max-model-len",
+      "32768",
+      "--compilation-config",
+      "{\"compile_mm_encoder\":true}",
+      "--limit-mm-per-prompt",
+      "{\"image\":1}",
+      "--pooler-config",
+      "{\"seq_pooling_type\":\"MEAN\",\"use_activation\":false}",
+      "--chat-template",
+      "/templates/reranker_chat_template.jinja",
+      "--chat-template-content-format",
+      "openai",
+      "--gpu-memory-utilization",
+      "0.3"
+    ],
+    "load_seconds": 115.9,
+    "vllm_version": "0.32.0",
+    "model_revision": {
+      "revision": "a83e1ff1cc02745110586d723807b0ee0e09c422",
+      "source": "local cache refs/main"
+    }
+  },
+  "memory_before": {
+    "host_used_mib": 27784,
+    "host_available_mib": 96823,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.0,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.0
+    }
+  },
+  "gpu_memory_mib": 17108,
+  "memory_after": {
+    "host_used_mib": 27781,
+    "host_available_mib": 96826,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.0,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.0
+    }
+  },
+  "gpu_memory_mib_after": 17108,
+  "quality": {
+    "recall@1": 0.9333,
+    "recall@5": 1.0,
+    "mrr": 0.9667,
+    "ndcg@10": 0.9754
+  },
+  "dataset_sha256": "d4f0751c9a837f2027df1628ea12e2941296fc32a7e096024839b188a477134f",
+  "saved_reference": "bench/results/references/rerank-8b-bf16.json"
+}

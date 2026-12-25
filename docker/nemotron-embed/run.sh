@@ -25,8 +25,7 @@ NEMOTRON_EMBED_PORT=${NEMOTRON_EMBED_PORT:-8010}
 NEMOTRON_EMBED_MAX_MODEL_LEN=${NEMOTRON_EMBED_MAX_MODEL_LEN:-32768}
 # Fraction of the whole unified memory pool reserved for weights plus KV cache (see docker/vllm/run.sh).
 # BF16 weights alone are ~16.75 GB; this budgets headroom for batching without reserving the whole box.
-# Unlike a generative model, a pooling/embedding model doesn't grow an autoregressive KV cache, so
-# measured usage stays near the weight size regardless of this fraction (measured: ~17.1 GB actual).
+# Measured GPU memory: ~17.1 GB at rest, growing to ~25 GB under large batches.
 NEMOTRON_EMBED_GPU_MEMORY_UTILIZATION=${NEMOTRON_EMBED_GPU_MEMORY_UTILIZATION:-0.3}
 NEMOTRON_EMBED_EXTRA_ARGS=${NEMOTRON_EMBED_EXTRA_ARGS:-}
 

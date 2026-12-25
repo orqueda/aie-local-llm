@@ -25,8 +25,7 @@ NEMOTRON_RERANK_MODEL=${NEMOTRON_RERANK_MODEL:-"nvidia/Nemotron-3.5-Rerank-8B-BF
 NEMOTRON_RERANK_PORT=${NEMOTRON_RERANK_PORT:-8011}
 NEMOTRON_RERANK_MAX_MODEL_LEN=${NEMOTRON_RERANK_MAX_MODEL_LEN:-32768}
 # BF16 weights alone are ~16.75 GB; this budgets headroom for batching without reserving the whole box.
-# Unlike a generative model, this pooling/classify model doesn't grow an autoregressive KV cache, so
-# measured usage stays near the weight size regardless of this fraction (measured: ~17.1 GB actual).
+# Measured GPU memory: ~17.1 GB at rest, growing to ~29 GB under large batched requests.
 NEMOTRON_RERANK_GPU_MEMORY_UTILIZATION=${NEMOTRON_RERANK_GPU_MEMORY_UTILIZATION:-0.3}
 NEMOTRON_RERANK_EXTRA_ARGS=${NEMOTRON_RERANK_EXTRA_ARGS:-}
 

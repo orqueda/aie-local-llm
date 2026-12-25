@@ -74,24 +74,29 @@ img.save('/out/invoice.png')
 "
 ```
 
-Send it as a base64 data URL alongside a text instruction:
+Send it with the model's task prompt. This model takes a string of control tokens, not a chat
+instruction, and the text part goes **before** the image:
 
 ```bash
 uv run python - <<'PY'
 import base64, json, pathlib, urllib.request
 
 img_b64 = base64.b64encode(pathlib.Path("/tmp/nemotron-parse-test/invoice.png").read_bytes()).decode()
+prompt = "</s><s><predict_bbox><predict_classes><output_markdown><predict_text_in_pic>"
 payload = {
     "model": "nvidia/Nemotron-3.5-Parse",
     "messages": [{
         "role": "user",
         "content": [
+            {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img_b64}"}},
-            {"type": "text", "text": "Parse this document to markdown."},
         ],
     }],
-    "max_tokens": 200,
     "temperature": 0,
+    "top_k": 1,
+    "repetition_penalty": 1.1,
+    "skip_special_tokens": False,
+    "max_tokens": 8744,
 }
 req = urllib.request.Request(
     "http://127.0.0.1:8012/v1/chat/completions",
@@ -102,9 +107,14 @@ print(urllib.request.urlopen(req).read().decode())
 PY
 ```
 
-The response's `choices[0].message.content` contains the parsed text — for this test image,
-`"Invoice Total:42.50 USD"`. `temperature: 0` matters here: without it, this model samples and can
-hallucinate unrelated preamble text around (or instead of) the actual page content.
+`choices[0].message.content` is the raw output: the page text together with box tokens
+(`<x_…><y_…>`) and class tokens (`<class_…>`). To turn it into clean markdown, HTML or JSON, use the
+postprocessing helpers in the [model repository](https://huggingface.co/nvidia/Nemotron-3.5-Parse)
+(`postprocessing.py` and `nemotron_parse/`). Check `choices[0].finish_reason`: `"length"` means the
+page was cut off.
+
+For text only, without boxes or classes, use this prompt instead:
+`</s><s><no_bbox><no_classes><output_plain><predict_text_in_pic>`.
 
 ## 3. Clean up
 
@@ -127,8 +137,8 @@ uvx --from 'huggingface_hub[cli]' hf cache rm model/nvidia/Nemotron-3.5-Parse --
 | Measured GPU memory is far above the ~2-4 GB expected | `--gpu-memory-utilization` set too high for this box's unified memory pool (see the note in step 1) | Lower `NEMOTRON_PARSE_GPU_MEMORY_UTILIZATION` and relaunch |
 | Server fails to load with an architecture/trust error | Image predates this model, or `--trust-remote-code` was dropped from `NEMOTRON_PARSE_EXTRA_ARGS` overrides | Don't override away `--trust-remote-code`; pull a newer `vllm/vllm-openai` tag if needed |
 | `docker logs` shows "sending unauthenticated requests to the HF Hub" | `HF_TOKEN` isn't set in `.env` | Set it in `.env` (see step 0), then `bash docker/stop.sh` and relaunch |
-| Response text is empty or cut off | `max_tokens` too low for the page's content | Raise `max_tokens` in the request |
-| Response contains unrelated preamble text, or doesn't match the page at all | Request omitted `"temperature": 0`, so the model sampled instead of decoding deterministically | Add `"temperature": 0` (step 2) |
+| `finish_reason` is `"length"` | The output did not fit, or it is looping | Send `max_tokens: 8744` and `repetition_penalty: 1.1` (step 2) |
+| Response contains unrelated text, or doesn't match the page | A chat instruction was sent instead of the task prompt, the image came before the text, or sampling was on | Send the request exactly as in step 2 |
 
 ## Next step
 

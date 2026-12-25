@@ -1,4 +1,5 @@
 {
+  "invalid": "Sent a chat instruction instead of the model's task prompt.",
   "service": "parse",
   "label": "parse-baseline",
   "model": "nvidia/Nemotron-3.5-Parse",

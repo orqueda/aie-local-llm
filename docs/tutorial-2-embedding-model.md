@@ -47,29 +47,44 @@ If it doesn't come up, check the logs: `docker logs aie-local-llm-nemotron-embed
 
 ## 2. Request an embedding
 
+This model expects a prefix on every input: `query: ` for a search query, `passage: ` for a document.
+Without it the request still succeeds, but the vectors are not the ones the model was trained to produce.
+
 ```bash
 curl -X POST http://127.0.0.1:8010/v1/embeddings \
   -H "Content-Type: application/json" \
   -d '{
     "model": "nvidia/Nemotron-3.5-Embed-8B-BF16",
-    "input": ["The DGX Spark uses unified CPU/GPU memory."]
+    "input": [
+      "query: Which chip is in the DGX Spark?",
+      "passage: The DGX Spark is built around the GB10 chip."
+    ],
+    "add_special_tokens": false
   }'
 ```
 
-This returns a single 4096-dimensional vector:
+The response holds one 4096-dimensional, L2-normalized vector per input, in `data[].embedding`, so a dot
+product between two of them is their cosine similarity.
 
-```json
-{
-  "object": "list",
-  "data": [{"object": "embedding", "index": 0, "embedding": [0.0123, -0.0456, ...]}],
-  "model": "nvidia/Nemotron-3.5-Embed-8B-BF16",
-  "usage": {"prompt_tokens": 8, "total_tokens": 8}
-}
+If your own text can contain control strings such as `[INST]` or `</s>`, insert a zero-width non-joiner
+(U+200C) after each `[` and `<` (not in the prefix), as the model's chat template does. Without it they
+are read as control tokens and the vector changes a great deal. Or let the server add the prefix and do
+the escaping: `/v2/embed` takes an `input_type` of `query` or `document` instead:
+
+```bash
+curl -X POST http://127.0.0.1:8010/v2/embed \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "nvidia/Nemotron-3.5-Embed-8B-BF16",
+    "input_type": "query",
+    "inputs": [{"content": [{"type": "text", "text": "Which chip is in the DGX Spark?"}]}],
+    "embedding_types": ["float"]
+  }'
 ```
 
-`input` also accepts a list of multiple strings — one embedding comes back per input, in the same order.
-This model supports Matryoshka dimension slicing and native image/PDF-page input too; see the model card
-for those request shapes.
+Vectors from different checkpoints or dimensions must not be mixed: re-embed your documents when you
+change the model. This model also supports Matryoshka dimension slicing and image input; see the model
+card for those request shapes.
 
 ## 3. Clean up
 
@@ -93,7 +108,7 @@ uvx --from 'huggingface_hub[cli]' hf cache rm model/nvidia/Nemotron-3.5-Embed-8B
 | `/health` never returns 200 | Model still downloading/loading | `docker logs -f aie-local-llm-nemotron-embed` and wait |
 | `/v1/embeddings` returns 404 or a model-not-found error | `model` in the request body doesn't match `NEMOTRON_EMBED_MODEL` the container was launched with | `curl http://127.0.0.1:8010/v1/models` to see the served name |
 | `docker logs` shows "sending unauthenticated requests to the HF Hub" | `HF_TOKEN` isn't set in `.env` | Set it in `.env` (see step 0), then `bash docker/stop.sh` and relaunch |
-| `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv` shows much more than ~17-20 GB | Unlikely for a pooling model — it doesn't grow a KV cache the way a chat model does | Confirm no other container is also loaded on the GPU |
+| `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv` shows much more than ~17 GB | Normal after heavy use: memory grew to ~25 GB under large batches | Budget for the higher figure, or send smaller batches |
 
 ## Next step
 

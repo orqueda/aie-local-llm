@@ -1,0 +1,107 @@
+{
+  "description": "Hand-written synthetic pages with known text. Every name and number is invented. Blocks are listed in reading order. The first six pages are clean; the rest use small print, dense tables, more columns or scan-like effects.",
+  "pages": [
+    {
+      "id": "report-headings",
+      "blocks": [
+        {"type": "heading", "text": "Quarterly Maintenance Report"},
+        {"type": "text", "lines": ["The pumping station on Alder Road was inspected on 14 March.", "All three pumps passed the pressure test at 6.5 bar.", "Pump number two needs a new seal before the next quarter."]},
+        {"type": "heading", "text": "Follow-up Actions"},
+        {"type": "text", "lines": ["Order the replacement seal, part number SL-4417.", "Schedule a second visit for 9 April at 08:30.", "Send the signed checklist to the district office."]}
+      ]
+    },
+    {
+      "id": "invoice-table",
+      "blocks": [
+        {"type": "heading", "text": "Invoice 2041"},
+        {"type": "text", "lines": ["Bill to: Harbor Wheels, 8 Quay Street", "Payment due within 30 days of 5 June."]},
+        {"type": "table", "rows": [["Item", "Quantity", "Unit price", "Total"], ["Brake pads", "12", "4.50", "54.00"], ["Inner tube", "20", "3.25", "65.00"], ["Chain oil", "6", "7.10", "42.60"], ["Bell", "15", "2.00", "30.00"]]},
+        {"type": "text", "lines": ["Amount due: 191.60 USD"]}
+      ]
+    },
+    {
+      "id": "newsletter-columns",
+      "blocks": [
+        {"type": "heading", "text": "Maple Hill Library News"},
+        {"type": "columns", "columns": [["The reading room reopens", "on Monday 3 September with", "forty new seats and longer", "evening hours until 21:00.", "Quiet study booths can be", "reserved at the front desk."], ["The autumn book sale runs", "from 12 to 14 October in the", "east hall. Paperbacks cost", "one dollar and hardbacks", "cost three dollars. Members", "may enter one hour early."]]}
+      ]
+    },
+    {
+      "id": "timetable-table",
+      "blocks": [
+        {"type": "heading", "text": "Gull Island Ferry Times"},
+        {"type": "table", "rows": [["Day", "First boat", "Last boat", "Crossing"], ["Monday", "06:30", "21:15", "35 min"], ["Friday", "06:30", "22:45", "35 min"], ["Saturday", "07:00", "23:00", "40 min"], ["Sunday", "08:15", "23:00", "40 min"]]},
+        {"type": "text", "lines": ["Sailings may be cancelled when wind exceeds 45 knots."]}
+      ]
+    },
+    {
+      "id": "policy-columns",
+      "blocks": [
+        {"type": "heading", "text": "Greenhouse Watering Policy"},
+        {"type": "text", "lines": ["This policy applies to greenhouses A and B."]},
+        {"type": "columns", "columns": [["Greenhouse A", "Water tomato trays each", "morning with 200 ml.", "Keep the air between", "18 and 24 degrees."], ["Greenhouse B", "Water tomato trays each", "evening with 300 ml.", "Keep the air between", "15 and 20 degrees."]]}
+      ]
+    },
+    {
+      "id": "memo-numbers",
+      "blocks": [
+        {"type": "heading", "text": "Memo: Warehouse Safety"},
+        {"type": "text", "lines": ["From 1 February the indoor forklift limit is 8 km/h.", "The loading yard limit stays at 15 km/h.", "Full pallets: stack no more than 3 high.", "Empty pallets: stack no more than 10 high.", "Report near misses to extension 2276 the same day.", "Training refreshers are due every 18 months."]}
+      ]
+    },
+    {
+      "id": "small-print-terms",
+      "effects": {"scale": 0.65},
+      "blocks": [
+        {"type": "heading", "text": "Rental Terms and Conditions"},
+        {"type": "text", "size": 15, "lines": ["1. The hire period begins at 09:15 on the start date and ends at 18:45 on the return date.", "2. A deposit of 150.00 is held for electric bicycles and 50.00 for city bicycles.", "3. Late returns are charged at 7.50 per started hour, up to a maximum of 37.50 per day.", "4. Damage to the battery is charged at 418.00; damage to the charger at 84.10.", "5. Cancellations made less than 36 hours before collection lose 25 per cent of the price.", "6. The hirer must be at least 16 years old; riders aged 16 to 17 need written consent.", "7. Helmets are lent free of charge but must be returned within 48 hours of the bicycle.", "8. Claims must be submitted in writing within 14 days, quoting booking code HW-60318-B."]},
+        {"type": "text", "size": 13, "lines": ["These terms replace version 3.8 of 11 November and apply to bookings made from 2 January.", "Harbor Wheels is a fictional business used for testing; registered number 0471-9926-5."]}
+      ]
+    },
+    {
+      "id": "serial-table",
+      "blocks": [
+        {"type": "heading", "text": "Spare Parts Stock List"},
+        {"type": "table", "size": 15, "rows": [["Code", "Part", "Bin", "Stock", "Reorder", "Unit", "Value"], ["QX-1007", "Seal ring", "A-03", "118", "40", "0.85", "100.30"], ["QX-1070", "Seal disc", "A-30", "81", "45", "0.58", "46.98"], ["QX-7001", "Valve cap", "B-11", "9", "12", "3.15", "28.35"], ["ZK-2288", "Gasket 6mm", "C-08", "640", "200", "0.12", "76.80"], ["ZK-2828", "Gasket 8mm", "C-80", "460", "200", "0.21", "96.60"], ["MV-5059", "Bearing", "D-05", "33", "15", "12.40", "409.20"], ["MV-5950", "Bushing", "D-50", "35", "15", "11.40", "399.00"], ["RT-3113", "Drive belt", "E-13", "7", "5", "27.90", "195.30"], ["RT-3131", "Drive chain", "E-31", "5", "7", "29.70", "148.50"]]},
+        {"type": "text", "size": 15, "lines": ["Total stock value: 1501.03"]}
+      ]
+    },
+    {
+      "id": "faded-scan-letter",
+      "effects": {"ink": 140, "paper": 232, "rotate": 1.5, "blur": 0.7},
+      "blocks": [
+        {"type": "heading", "text": "Linden Court Residents Association"},
+        {"type": "text", "size": 18, "lines": ["Dear residents,", "The boiler replacement will take place between 17 and 19 August.", "Hot water will be off from 07:30 to 16:00 on each of those days.", "Engineers need access to flats 4, 9, 14, 22 and 31 on 18 August.", "Please leave a key with the building manager by 12 August.", "The cost of 6,840 will be met from the reserve fund, not by residents.", "Questions can be raised at the meeting on 3 August at 19:30 in room B2.", "Yours faithfully,", "R. Okafor, secretary"]}
+      ]
+    },
+    {
+      "id": "three-columns",
+      "effects": {"scale": 0.7},
+      "blocks": [
+        {"type": "heading", "text": "Birchfield Leisure Bulletin"},
+        {"type": "columns", "size": 16, "columns": [["Main pool", "The water is held at", "27 degrees. Lane hours", "are 06:00 to 09:00 on", "weekdays and 08:00 to", "10:00 on Sundays.", "A day pass costs 6.40."], ["Teaching pool", "Lessons run on Tuesdays", "from 16:00 to 18:00.", "The water is held at", "31 degrees. Each class", "takes up to 12 children", "aged five to eleven."], ["Sports hall", "Badminton courts cost", "11.00 per hour. The hall", "closes for floor work", "from 21 to 25 July.", "Members book 14 days", "ahead, others only 7."]]}
+      ]
+    },
+    {
+      "id": "skewed-receipt",
+      "effects": {"rotate": -2.0, "scale": 0.7, "jpeg": 40},
+      "blocks": [
+        {"type": "heading", "text": "Fairview Cafeteria Receipt 88213"},
+        {"type": "table", "size": 17, "rows": [["Line", "Item", "Count", "Price", "Sum"], ["1", "Soup", "3", "2.40", "7.20"], ["2", "Bread roll", "6", "0.35", "2.10"], ["3", "Vegetable pie", "2", "5.50", "11.00"], ["4", "Apple juice", "5", "1.15", "5.75"], ["5", "Yoghurt", "4", "0.95", "3.80"]]},
+        {"type": "text", "size": 17, "lines": ["Subtotal 29.85", "Discount 10 per cent 2.99", "To pay 26.86", "Served on 6 May at 12:47 by till 3"]}
+      ]
+    },
+    {
+      "id": "dense-report",
+      "effects": {"blur": 0.6, "jpeg": 50, "scale": 0.75},
+      "blocks": [
+        {"type": "heading", "text": "Water Sampling Summary"},
+        {"type": "text", "size": 15, "lines": ["Samples were taken at four sites on 23 September between 06:05 and 09:50."]},
+        {"type": "table", "size": 15, "rows": [["Site", "pH", "Nitrate mg/l", "Turbidity", "Temp C", "Result"], ["Alder weir", "7.14", "11.8", "0.9", "12.6", "pass"], ["Gull inlet", "7.41", "18.1", "1.9", "13.0", "pass"], ["Elm culvert", "6.38", "48.3", "6.1", "14.2", "fail"], ["Oak basin", "8.03", "4.6", "0.4", "11.9", "pass"]]},
+        {"type": "text", "size": 15, "lines": ["The culvert exceeded the nitrate limit of 45.0 mg/l and will be resampled."]},
+        {"type": "table", "size": 15, "rows": [["Action", "Owner", "Due"], ["Resample culvert", "M. Ibarra", "30 September"], ["Clear inlet screen", "D. Petrov", "8 October"], ["Calibrate probe 7", "S. Huang", "15 October"]]},
+        {"type": "text", "size": 12, "lines": ["Probe readings carry an uncertainty of 0.05 pH units and 0.3 mg/l nitrate. Report reference WS-0923-117."]}
+      ]
+    }
+  ]
+}

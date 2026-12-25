@@ -134,73 +134,126 @@ Raw results: [`bench/results/`](../bench/results/) (one JSON file per run plus `
 ## Benchmarking the embedder, reranker, and parser
 
 `bench/aux_bench.py` measures the three standalone services from
-[Tutorials 2-4](tutorial-2-embedding-model.md) — `embed` (`/v1/embeddings`), `rerank` (`/classify`), and
-`parse` (`/v1/chat/completions` with an image) — across batch-size and concurrency grids, plus an
-equivalence check against a saved reference run so a faster checkpoint or profile can be validated
-before adopting it. All data is synthetic and seeded; nothing real is sent or stored.
+[Tutorials 2-4](tutorial-2-embedding-model.md). All data is synthetic; nothing real is sent or stored.
+
+Each run produces:
+
+- **Throughput and latency:** items/s, tokens/s and p50/p95 latency per grid cell, as the median of
+  `--repeats` runs (default 3) with the lowest and highest rate.
+- **Quality on a labelled set:** `embed` and `rerank` rank 96 passages for 30 queries with known
+  answers (`bench/data/relevance.json`) and report recall@1, recall@5, MRR and nDCG@10. The queries avoid
+  their answer's wording, and each has near misses that differ in one number, name, time or condition.
+  `parse` reads 12 pages (`bench/data/parse_pages.json`): clean ones, then small print, dense tables,
+  three columns and scan-like effects (fading, skew, blur, JPEG). It reports the character error rate
+  against the known text, which counts a block written out of order as wrong, and the share of words
+  missed and added, which ignores order. No pass/fail thresholds are applied.
+- **What was measured:** image digest, vLLM version, model revision, server flags, load time and the
+  container's GPU memory, which `docker stats` does not show.
+
+Requests use each model's own format: `query: `/`passage: ` prefixes for `embed`, the model's chat
+template for batched `rerank` pairs, and the control-token task prompt for `parse`. A truncated page is
+counted and left out of the rates and error figures.
 
 ```bash
-# Embedder (Tutorial 2), with the service already running on 127.0.0.1:8010:
+# Embedder (Tutorial 2), running on 127.0.0.1:8010
 uv run python bench/aux_bench.py embed \
   --base-url http://127.0.0.1:8010/v1 --model nvidia/Nemotron-3.5-Embed-8B-BF16 \
-  --label embed-baseline --container aie-local-llm-nemotron-embed
+  --label embed-8b-bf16 --container aie-local-llm-nemotron-embed
 
-# Reranker (Tutorial 3), on 127.0.0.1:8011:
+# Reranker (Tutorial 3), on 127.0.0.1:8011. Batched pairs are rendered with the chat template that
+# docker/nemotron-rerank/run.sh generates (--chat-template to point elsewhere).
 uv run python bench/aux_bench.py rerank \
   --base-url http://127.0.0.1:8011/v1 --model nvidia/Nemotron-3.5-Rerank-8B-BF16 \
-  --label rerank-baseline --container aie-local-llm-nemotron-rerank
+  --label rerank-8b-bf16 --container aie-local-llm-nemotron-rerank
 
-# Parser (Tutorial 4), on 127.0.0.1:8012 — needs its own pinned image to render synthetic test
-# pages (the same image already serving the parser has Pillow bundled, so this adds no new
-# dependency):
+# Parser (Tutorial 4), on 127.0.0.1:8012. --parse-image renders the synthetic pages with that image's
+# Pillow, in a short-lived container without network access.
 uv run python bench/aux_bench.py parse \
   --base-url http://127.0.0.1:8012/v1 --model nvidia/Nemotron-3.5-Parse \
-  --label parse-baseline --container aie-local-llm-nemotron-parse \
+  --label parse --container aie-local-llm-nemotron-parse \
   --parse-image vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
 ```
 
-To validate a faster checkpoint or profile against a known-good one before adopting it, save a
-reference run from the current service, then compare a candidate against it:
+The full `embed` grid with 3 repeats can take more than 10 minutes. To shorten a run, split it with
+`--batch-sizes 1,16` and `--batch-sizes 64,128`, with a different `--label` for each.
+
+### Comparing a candidate with a reference
+
+Save a reference from the current service, swap in the candidate, then compare. `--equivalence-only`
+skips the throughput grid.
 
 ```bash
-uv run python bench/aux_bench.py embed --base-url ... --model ... --label ref \
-  --save-reference bench/results/references/embed-reference.json
-# ... swap in the candidate checkpoint/profile, relaunch the service ...
-uv run python bench/aux_bench.py embed --base-url ... --model ... --label candidate \
-  --compare-reference bench/results/references/embed-reference.json
+uv run python bench/aux_bench.py embed --base-url ... --model ... --container ... --label ref \
+  --equivalence-only --save-reference bench/results/references/embed.json
+# ... relaunch the service with the candidate checkpoint or settings ...
+uv run python bench/aux_bench.py embed --base-url ... --model ... --container ... --label candidate \
+  --compare-reference bench/results/references/embed.json
 ```
 
-`embed` reports mean/min cosine similarity per item (and flags a dimension mismatch instead of
-comparing, e.g. between an 8B and a distilled 1B checkpoint with a different output width); `rerank`
-reports Spearman rank correlation and top-k overlap of the ranking; `parse` reports a text-similarity
-ratio, since its output is generative rather than a fixed-size vector or score.
+`embed` and `rerank` compare rankings per query (Spearman correlation and top-5 overlap), so models
+with different output dimensions or score scales can be compared; `embed` adds per-item cosine
+similarity when the dimensions match. `parse` compares on the reference's own page images. Each
+comparison also shows the reference's labelled scores next to the candidate's.
 
-### Results: embed/rerank/parse on DGX Spark
+`rerank` reports the score difference between batched and single-pair requests
+(`batched_vs_single`); check it before using batched requests. `embed` reports how `/v1/embeddings`
+with a manual prefix compares with `/v2/embed` and `input_type` (`input_type_check`).
 
-Setup: one DGX Spark (GB10), the BF16 8B checkpoints from Tutorials 2-4, each service's own script
-default `--gpu-memory-utilization` (embed `0.3`, rerank `0.3`, parse `0.03`), synthetic data, seed 1234,
-single runs with each service running alone (not concurrently with the other two or the chat LLM).
+### Results on DGX Spark
 
-| Service | Best throughput | Sweet spot |
-|:--|:--|:--|
-| `embed` | 24.5 items/s, ~5,590 tok/s (batch 128, 4-16 workers) | batch 16-64 with ~4 workers already reaches most of the plateau |
-| `rerank` | 20.7 pairs/s, ~4,730 tok/s (32 in flight) | 16-32 in flight, or the same throughput from one batched request via `/classify`'s plain `input` list (20.6 pairs/s for 32 pre-templated pairs in a single call) |
-| `parse` | 1.95 pages/s (8 in flight, ~1,590 prompt + ~680 completion tokens/page) | 8 or more in flight; still rising at 8, so a busier box may do better yet |
+Setup: one DGX Spark (GB10), BF16 8B embedder and reranker (vLLM 0.32.0, memory fraction 0.3) and the
+parser (vLLM 0.33.0, memory fraction 0.03), script-default flags, synthetic data, 3 repeats per cell, one
+service under load at a time (any others already running were idle; no chat LLM).
+
+| Service | Setting | Throughput | Latency p50 / p95 |
+|:--|:--|:--|:--|
+| `embed` | batch 1, 1 in flight | 10.0 passages/s | 0.10 / 0.10 s |
+| `embed` | batch 16, 1 in flight | 19.9 passages/s | 0.81 / 0.84 s |
+| `embed` | batch 16, 4 in flight | 23.0 passages/s (~5,040 tok/s) | 2.8 / 2.8 s |
+| `embed` | best: batch 16, 16 in flight | 23.6 passages/s (~5,170 tok/s) | 6.7 / 10.9 s |
+| `rerank` | 1 pair per request, 1 in flight | 8.8 pairs/s | 0.11 / 0.12 s |
+| `rerank` | 1 pair per request, 32 in flight | 20.4 pairs/s (~4,740 tok/s) | 1.55 / 1.66 s |
+| `rerank` | 8 pairs per request, 4 in flight | 20.8 pairs/s | 1.53 / 1.57 s |
+| `parse` | 1 in flight | 0.53 pages/s | 1.9 / 1.9 s |
+| `parse` | 8 in flight | 1.95 pages/s | 4.1 / 4.3 s |
+| `parse` | 16 in flight | 2.45 pages/s (~1,490 output tok/s) | 6.5 / 9.1 s |
+| `parse` | 32 in flight | 2.32 pages/s | 12.6 / 20.9 s |
+
+| Service | Load time | GPU memory at rest | Highest seen after load |
+|:--|--:|--:|--:|
+| `embed` | 94 s | 17.1 GB | 25.0 GB |
+| `rerank` | 116 s | 17.1 GB | 28.8 GB |
+| `parse` | 123 s | 2.8 GB | 3.4 GB |
+
+(GB here is MiB / 1,000, as in the tutorials.)
 
 Observations:
 
-- `embed` and `rerank` are compute-bound: throughput plateaus once batch size (embed) or concurrency
-  (rerank) is large enough to keep the GPU busy, and going further barely helps — consistent with them
-  being pooling/classification models with no autoregressive decode loop to speed up.
-- `rerank`'s `/classify` endpoint also accepts a plain `input` list of pre-templated strings instead of
-  the `messages`-based query/document shape, letting several pairs share one HTTP round trip at
-  comparable throughput to the highest-concurrency `messages` sweep — useful when request overhead,
-  not compute, is the bottleneck.
-- `parse` is far slower per item than the other two: it's a generative model (hundreds of output
-  tokens per page, not a single vector or score), so its throughput keeps rising with concurrency well
-  past where `embed`/`rerank` already plateaued.
+- `embed` and `rerank` are compute-bound: larger batches or more requests in flight stop helping at
+  about 23 passages/s and 21 pairs/s, while latency keeps rising.
+- `parse` peaks at 16 in flight; at 32 its KV cache is over 90% full and throughput dips.
+- Batched `rerank` pairs used the same token count as single requests and scored within 0.018 (on 32
+  pairs with logits from about -4 to -0.6). Single requests sent concurrently differ from sequential ones by the same
+  amount, so this comes from how the engine batches.
+- Manual prefixes on `/v1/embeddings` matched `/v2/embed` (cosine 1.0) when control strings were
+  escaped; without escaping, text containing them dropped as low as 0.37.
 
-Raw results: [`bench/results/embed-bf16-8b-baseline.json`](../bench/results/embed-bf16-8b-baseline.json),
-[`bench/results/rerank-bf16-8b-baseline.json`](../bench/results/rerank-bf16-8b-baseline.json),
-[`bench/results/parse-baseline.json`](../bench/results/parse-baseline.json), and the same
-`bench/results/aux_results.csv` summary row per run.
+Quality of the same checkpoints on the labelled data, and each compared with its own saved reference
+(`bench/results/references/`):
+
+| Service | Labelled set | Compared with itself |
+|:--|:--|:--|
+| `embed` | recall@1 0.90, recall@5 1.0, MRR 0.94, nDCG@10 0.95 | Spearman 1.0, top-5 overlap 1.0, cosine 1.0 |
+| `rerank` | recall@1 0.93, recall@5 1.0, MRR 0.97, nDCG@10 0.98 | Spearman 1.0, top-5 overlap 1.0 |
+| `parse` | character error rate 0.12 (worst page 0.66); 1.8% of words missed, 0.4% added | text similarity 1.0 |
+
+- Every query the embedder or reranker ranked wrongly at first place had a condition to apply (a child's
+  age, a group size, an electric car), and the model picked the passage that ignores it.
+- The two worst `parse` pages by character error rate miss no words: the model wrote their tables after
+  the body text. Read the error rate together with the word figures.
+- The real `parse` errors are on a two-column page, where two lines of the left column that nearly repeat
+  the right column are dropped, and on small print, where a few words and numbers are misread.
+- A model can score slightly differently on another run, because scores depend on how the engine batches
+  requests. For `rerank`, one comparison on an earlier data set gave a mean Spearman of 0.996.
+
+Raw results: [`bench/results/`](../bench/results/) and `bench/results/aux_results.csv`.

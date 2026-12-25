@@ -1,4 +1,5 @@
 {
+  "batched_input_invalid": "Batched pairs did not use the model's chat template or the single-pair flags.",
   "service": "rerank",
   "label": "rerank-bf16-8b-baseline",
   "model": "nvidia/Nemotron-3.5-Rerank-8B-BF16",
