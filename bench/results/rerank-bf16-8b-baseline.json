@@ -1,0 +1,69 @@
+{
+  "service": "rerank",
+  "label": "rerank-bf16-8b-baseline",
+  "model": "nvidia/Nemotron-3.5-Rerank-8B-BF16",
+  "config": {
+    "base_url": "http://127.0.0.1:8011/v1",
+    "model": "nvidia/Nemotron-3.5-Rerank-8B-BF16",
+    "label": "rerank-bf16-8b-baseline",
+    "seed": 1234,
+    "n_items": 256,
+    "concurrencies": [
+      1,
+      8,
+      32
+    ],
+    "passage_words": 200,
+    "query": "What is the deductible for the health plan?",
+    "timeout_s": 600.0
+  },
+  "started_at": "2026-12-24T19:49:21-0800",
+  "memory_before": {
+    "host_used_mib": 59415,
+    "host_available_mib": 65192,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.0,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.0
+    },
+    "container_mem": "374.5MiB / 121.7GiB"
+  },
+  "tokens_per_item": 228,
+  "grid": [
+    {
+      "workers": 1,
+      "pairs_per_s": 8.26,
+      "tokens_per_s": 1884.0
+    },
+    {
+      "workers": 8,
+      "pairs_per_s": 17.02,
+      "tokens_per_s": 3880.2
+    },
+    {
+      "workers": 32,
+      "pairs_per_s": 20.74,
+      "tokens_per_s": 4728.7
+    }
+  ],
+  "batched_input": {
+    "n": 32,
+    "pairs_per_s": 20.62
+  },
+  "memory_after": {
+    "host_used_mib": 60233,
+    "host_available_mib": 64374,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.0,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.0
+    },
+    "container_mem": "399.6MiB / 121.7GiB"
+  }
+}

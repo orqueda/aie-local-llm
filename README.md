@@ -295,6 +295,9 @@ This restricts `--tests` to the three that pass against the quickstart's default
 `--tool-call-parser` for the model (via `VLLM_EXTRA_ARGS`); see
 [docs/benchmarking.md](docs/benchmarking.md)'s workflow for a real run with all five tests.
 
+`bench/aux_bench.py` benchmarks the embedder, reranker, and parser the same way — see
+[docs/benchmarking.md](docs/benchmarking.md#benchmarking-the-embedder-reranker-and-parser).
+
 ## Running the tests
 
 ```bash

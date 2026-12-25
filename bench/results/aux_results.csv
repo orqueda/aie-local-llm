@@ -1,0 +1,4 @@
+label,service,started_at,model,best_items_per_s,best_tokens_per_s,equivalence,host_used_mib,host_available_mib,psi_some_avg10
+embed-bf16-8b-baseline,embed,2026-12-24T19:44:43-0800,nvidia/Nemotron-3.5-Embed-8B-BF16,24.53,5592.3,,59670,64936,0.0
+rerank-bf16-8b-baseline,rerank,2026-12-24T19:49:21-0800,nvidia/Nemotron-3.5-Rerank-8B-BF16,20.74,4728.7,,59415,65192,0.0
+parse-baseline,parse,2026-12-24T19:51:17-0800,nvidia/Nemotron-3.5-Parse,1.95,1326.9,,60370,64237,0.0

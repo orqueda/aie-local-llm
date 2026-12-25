@@ -1,0 +1,127 @@
+{
+  "service": "embed",
+  "label": "embed-bf16-8b-baseline",
+  "model": "nvidia/Nemotron-3.5-Embed-8B-BF16",
+  "config": {
+    "base_url": "http://127.0.0.1:8010/v1",
+    "model": "nvidia/Nemotron-3.5-Embed-8B-BF16",
+    "label": "embed-bf16-8b-baseline",
+    "seed": 1234,
+    "n_items": 256,
+    "batch_sizes": [
+      1,
+      16,
+      64,
+      128
+    ],
+    "worker_counts": [
+      1,
+      4,
+      16
+    ],
+    "passage_words": 200,
+    "timeout_s": 600.0
+  },
+  "started_at": "2026-12-24T19:44:43-0800",
+  "memory_before": {
+    "host_used_mib": 59670,
+    "host_available_mib": 64936,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.0,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.0
+    },
+    "container_mem": "4.65GiB / 121.7GiB"
+  },
+  "tokens_per_item": 228,
+  "grid": [
+    {
+      "batch_size": 1,
+      "workers": 1,
+      "items_per_s": 9.49,
+      "tokens_per_s": 2163.4
+    },
+    {
+      "batch_size": 1,
+      "workers": 4,
+      "items_per_s": 15.74,
+      "tokens_per_s": 3589.1
+    },
+    {
+      "batch_size": 1,
+      "workers": 16,
+      "items_per_s": 21.38,
+      "tokens_per_s": 4875.2
+    },
+    {
+      "batch_size": 16,
+      "workers": 1,
+      "items_per_s": 19.57,
+      "tokens_per_s": 4460.9
+    },
+    {
+      "batch_size": 16,
+      "workers": 4,
+      "items_per_s": 23.01,
+      "tokens_per_s": 5247.2
+    },
+    {
+      "batch_size": 16,
+      "workers": 16,
+      "items_per_s": 24.12,
+      "tokens_per_s": 5500.3
+    },
+    {
+      "batch_size": 64,
+      "workers": 1,
+      "items_per_s": 23.01,
+      "tokens_per_s": 5246.9
+    },
+    {
+      "batch_size": 64,
+      "workers": 4,
+      "items_per_s": 23.86,
+      "tokens_per_s": 5440.5
+    },
+    {
+      "batch_size": 64,
+      "workers": 16,
+      "items_per_s": 24.53,
+      "tokens_per_s": 5592.3
+    },
+    {
+      "batch_size": 128,
+      "workers": 1,
+      "items_per_s": 23.32,
+      "tokens_per_s": 5317.0
+    },
+    {
+      "batch_size": 128,
+      "workers": 4,
+      "items_per_s": 24.29,
+      "tokens_per_s": 5537.4
+    },
+    {
+      "batch_size": 128,
+      "workers": 16,
+      "items_per_s": 24.49,
+      "tokens_per_s": 5584.0
+    }
+  ],
+  "memory_after": {
+    "host_used_mib": 59910,
+    "host_available_mib": 64697,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.0,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.0
+    },
+    "container_mem": "4.718GiB / 121.7GiB"
+  }
+}
