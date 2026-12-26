@@ -229,6 +229,25 @@ def test_measure_rerank_without_template_skips_batched(
     assert "batched_grid" not in result and "run.sh" in result["batched_error"]
 
 
+def test_batched_pairs_use_the_template_the_server_was_started_with(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "served.jinja").write_text(TEMPLATE)
+    client_flags = ["--chat-template", "/templates/old.jinja", "--chat-template"]
+    use_server(monkeypatch, FakeServer())
+    monkeypatch.setattr(ab, "CHAT_TEMPLATE_DIR", tmp_path)
+    monkeypatch.setattr(
+        identity,
+        "server_identity",
+        lambda *a: {"server_flags": [*client_flags, "/templates/served.jinja"]},
+    )
+    cfg = rerank_config(tmp_path, chat_template=None)
+    result = ab.run_benchmark("rerank", cfg, tmp_path)
+    assert result["config"]["chat_template"] == tmp_path / "served.jinja"
+    assert result["batched_vs_single"]["max_abs_diff"] == 0.0
+    assert ab.served_template(["--runner", "pooling"]) is None
+
+
 def test_measure_parse_never_repeats_a_page(monkeypatch: pytest.MonkeyPatch) -> None:
     server = FakeServer()
     client = use_server(monkeypatch, server)

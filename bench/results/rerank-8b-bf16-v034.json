@@ -1,0 +1,260 @@
+{
+  "service": "rerank",
+  "label": "rerank-8b-bf16-v034",
+  "model": "nvidia/Nemotron-3.5-Rerank-8B-BF16",
+  "config": {
+    "base_url": "http://127.0.0.1:8011/v1",
+    "model": "nvidia/Nemotron-3.5-Rerank-8B-BF16",
+    "label": "rerank-8b-bf16-v034",
+    "container": "aie-local-llm-nemotron-rerank",
+    "seed": 1234,
+    "repeats": 3,
+    "timeout_s": 600.0,
+    "n_items": 256,
+    "concurrencies": [
+      1,
+      8,
+      32
+    ],
+    "batched_sizes": [
+      8,
+      32
+    ],
+    "batched_in_flight": [
+      4,
+      8
+    ],
+    "passage_words": 200,
+    "query": "What is the deductible for the health plan?",
+    "chat_template": "docker/nemotron-rerank/.generated/reranker_chat_template.nvidia--Nemotron-3.5-Rerank-8B-BF16.a83e1ff1cc02745110586d723807b0ee0e09c422.jinja"
+  },
+  "started_at": "2026-12-25T17:30:54-0800",
+  "identity": {
+    "container": "aie-local-llm-nemotron-rerank",
+    "image": "vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1",
+    "image_digest": "sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1",
+    "server_flags": [
+      "nvidia/Nemotron-3.5-Rerank-8B-BF16",
+      "--served-model-name",
+      "nvidia/Nemotron-3.5-Rerank-8B-BF16",
+      "--runner",
+      "pooling",
+      "--dtype",
+      "bfloat16",
+      "--max-model-len",
+      "32768",
+      "--compilation-config",
+      "{\"compile_mm_encoder\":true}",
+      "--limit-mm-per-prompt",
+      "{\"image\":1}",
+      "--pooler-config",
+      "{\"seq_pooling_type\":\"MEAN\",\"use_activation\":false}",
+      "--chat-template",
+      "/templates/reranker_chat_template.nvidia--Nemotron-3.5-Rerank-8B-BF16.a83e1ff1cc02745110586d723807b0ee0e09c422.jinja",
+      "--chat-template-content-format",
+      "openai",
+      "--gpu-memory-utilization",
+      "0.3",
+      "--revision",
+      "a83e1ff1cc02745110586d723807b0ee0e09c422",
+      "--tokenizer-revision",
+      "a83e1ff1cc02745110586d723807b0ee0e09c422"
+    ],
+    "load_seconds": 72.4,
+    "vllm_version": "0.34.0",
+    "model_revision": {
+      "revision": "a83e1ff1cc02745110586d723807b0ee0e09c422",
+      "source": "--revision"
+    }
+  },
+  "memory_before": {
+    "host_used_mib": 28458,
+    "host_available_mib": 96149,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.0,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.0
+    }
+  },
+  "gpu_memory_mib": 17330,
+  "unit": "pairs",
+  "grid": [
+    {
+      "workers": 1,
+      "repeats": 3,
+      "valid_requests": 768,
+      "truncated": 0,
+      "items_per_s": 9.87,
+      "items_per_s_min": 9.86,
+      "items_per_s_max": 9.92,
+      "tokens_per_s": 2293.77,
+      "completion_tokens_per_s": null,
+      "latency_p50_s": 0.101,
+      "latency_p95_s": 0.103
+    },
+    {
+      "workers": 8,
+      "repeats": 3,
+      "valid_requests": 768,
+      "truncated": 0,
+      "items_per_s": 17.42,
+      "items_per_s_min": 17.4,
+      "items_per_s_max": 17.45,
+      "tokens_per_s": 4047.39,
+      "completion_tokens_per_s": null,
+      "latency_p50_s": 0.459,
+      "latency_p95_s": 0.466
+    },
+    {
+      "workers": 32,
+      "repeats": 3,
+      "valid_requests": 768,
+      "truncated": 0,
+      "items_per_s": 20.57,
+      "items_per_s_min": 20.34,
+      "items_per_s_max": 20.63,
+      "tokens_per_s": 4780.62,
+      "completion_tokens_per_s": null,
+      "latency_p50_s": 1.557,
+      "latency_p95_s": 1.605
+    }
+  ],
+  "chat_template_sha256": "f2fb4bb2c72df2255ca5b7047d8dc38842302fed3860b67ec161144cb71e39e3",
+  "batched_vs_single": {
+    "pairs": 32,
+    "max_abs_diff": 0.01788,
+    "mean_abs_diff": 0.01174,
+    "single_prompt_tokens": 1336,
+    "batched_prompt_tokens": 1336
+  },
+  "batched_grid": [
+    {
+      "list_size": 8,
+      "workers": 4,
+      "repeats": 3,
+      "valid_requests": 96,
+      "truncated": 0,
+      "items_per_s": 20.98,
+      "items_per_s_min": 20.96,
+      "items_per_s_max": 21.0,
+      "tokens_per_s": 4875.53,
+      "completion_tokens_per_s": null,
+      "latency_p50_s": 1.518,
+      "latency_p95_s": 1.565
+    },
+    {
+      "list_size": 8,
+      "workers": 8,
+      "repeats": 3,
+      "valid_requests": 96,
+      "truncated": 0,
+      "items_per_s": 21.27,
+      "items_per_s_min": 21.18,
+      "items_per_s_max": 21.33,
+      "tokens_per_s": 4943.63,
+      "completion_tokens_per_s": null,
+      "latency_p50_s": 2.999,
+      "latency_p95_s": 3.122
+    },
+    {
+      "list_size": 32,
+      "workers": 4,
+      "repeats": 3,
+      "valid_requests": 24,
+      "truncated": 0,
+      "items_per_s": 21.12,
+      "items_per_s_min": 20.99,
+      "items_per_s_max": 21.24,
+      "tokens_per_s": 4908.6,
+      "completion_tokens_per_s": null,
+      "latency_p50_s": 6.064,
+      "latency_p95_s": 6.107
+    },
+    {
+      "list_size": 32,
+      "workers": 8,
+      "repeats": 3,
+      "valid_requests": 24,
+      "truncated": 0,
+      "items_per_s": 21.27,
+      "items_per_s_min": 21.12,
+      "items_per_s_max": 21.31,
+      "tokens_per_s": 4942.84,
+      "completion_tokens_per_s": null,
+      "latency_p50_s": 9.366,
+      "latency_p95_s": 12.114
+    }
+  ],
+  "memory_after": {
+    "host_used_mib": 38811,
+    "host_available_mib": 85796,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.0,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.0
+    }
+  },
+  "gpu_memory_mib_after": 26888,
+  "quality": {
+    "recall@1": 0.9333,
+    "recall@5": 1.0,
+    "mrr": 0.9667,
+    "ndcg@10": 0.9754
+  },
+  "dataset_sha256": "d4f0751c9a837f2027df1628ea12e2941296fc32a7e096024839b188a477134f",
+  "equivalence": {
+    "reference_model": "nvidia/Nemotron-3.5-Rerank-8B-BF16",
+    "reference_identity": {
+      "container": "aie-local-llm-nemotron-rerank",
+      "image": "vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34",
+      "image_digest": "sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34",
+      "server_flags": [
+        "nvidia/Nemotron-3.5-Rerank-8B-BF16",
+        "--served-model-name",
+        "nvidia/Nemotron-3.5-Rerank-8B-BF16",
+        "--runner",
+        "pooling",
+        "--dtype",
+        "bfloat16",
+        "--max-model-len",
+        "32768",
+        "--compilation-config",
+        "{\"compile_mm_encoder\":true}",
+        "--limit-mm-per-prompt",
+        "{\"image\":1}",
+        "--pooler-config",
+        "{\"seq_pooling_type\":\"MEAN\",\"use_activation\":false}",
+        "--chat-template",
+        "/templates/reranker_chat_template.jinja",
+        "--chat-template-content-format",
+        "openai",
+        "--gpu-memory-utilization",
+        "0.3"
+      ],
+      "load_seconds": 115.9,
+      "vllm_version": "0.32.0",
+      "model_revision": {
+        "revision": "a83e1ff1cc02745110586d723807b0ee0e09c422",
+        "source": "local cache refs/main"
+      }
+    },
+    "comparable": true,
+    "k": 5,
+    "spearman_mean": 0.9968,
+    "spearman_min": 0.9908,
+    "topk_overlap_mean": 0.9867,
+    "topk_overlap_min": 0.8,
+    "reference_metrics": {
+      "recall@1": 0.9333,
+      "recall@5": 1.0,
+      "mrr": 0.9667,
+      "ndcg@10": 0.9754
+    }
+  }
+}

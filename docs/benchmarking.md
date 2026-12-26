@@ -160,8 +160,8 @@ uv run python bench/aux_bench.py embed \
   --base-url http://127.0.0.1:8010/v1 --model nvidia/Nemotron-3.5-Embed-8B-BF16 \
   --label embed-8b-bf16 --container aie-local-llm-nemotron-embed
 
-# Reranker (Tutorial 3), on 127.0.0.1:8011. Batched pairs are rendered with the chat template that
-# docker/nemotron-rerank/run.sh generates (--chat-template to point elsewhere).
+# Reranker (Tutorial 3), on 127.0.0.1:8011. Batched pairs are rendered with the chat template the
+# running server was started with, as the launcher generated it (--chat-template to point elsewhere).
 uv run python bench/aux_bench.py rerank \
   --base-url http://127.0.0.1:8011/v1 --model nvidia/Nemotron-3.5-Rerank-8B-BF16 \
   --label rerank-8b-bf16 --container aie-local-llm-nemotron-rerank
@@ -175,7 +175,8 @@ uv run python bench/aux_bench.py parse \
 ```
 
 The full `embed` grid with 3 repeats can take more than 10 minutes. To shorten a run, split it with
-`--batch-sizes 1,16` and `--batch-sizes 64,128`, with a different `--label` for each.
+`--batch-sizes 1,16` and `--batch-sizes 64,128`, with a different `--label` for each, or drop batch 128,
+which adds no throughput.
 
 ### Comparing a candidate with a reference
 
@@ -201,7 +202,7 @@ with a manual prefix compares with `/v2/embed` and `input_type` (`input_type_che
 
 ### Results on DGX Spark
 
-Setup: one DGX Spark (GB10), BF16 8B embedder and reranker (vLLM 0.32.0, memory fraction 0.3) and the
+Setup: one DGX Spark (GB10), BF16 8B embedder and reranker (vLLM 0.34.0, memory fraction 0.3) and the
 parser (vLLM 0.33.0), synthetic data, 3 repeats per cell, one service under load at a time (any others
 already running were idle; no chat LLM). The `parse` rows below were measured at memory fraction 0.03,
 penalty 1.1 and without the draft model, the defaults at the time; see "Parser settings" for the current
@@ -210,12 +211,12 @@ ones.
 | Service | Setting | Throughput | Latency p50 / p95 |
 |:--|:--|:--|:--|
 | `embed` | batch 1, 1 in flight | 10.0 passages/s | 0.10 / 0.10 s |
-| `embed` | batch 16, 1 in flight | 19.9 passages/s | 0.81 / 0.84 s |
-| `embed` | batch 16, 4 in flight | 23.0 passages/s (~5,040 tok/s) | 2.8 / 2.8 s |
-| `embed` | best: batch 16, 16 in flight | 23.6 passages/s (~5,170 tok/s) | 6.7 / 10.9 s |
-| `rerank` | 1 pair per request, 1 in flight | 8.8 pairs/s | 0.11 / 0.12 s |
-| `rerank` | 1 pair per request, 32 in flight | 20.4 pairs/s (~4,740 tok/s) | 1.55 / 1.66 s |
-| `rerank` | 8 pairs per request, 4 in flight | 20.8 pairs/s | 1.53 / 1.57 s |
+| `embed` | batch 16, 1 in flight | 20.0 passages/s | 0.80 / 0.84 s |
+| `embed` | batch 16, 4 in flight | 22.0 passages/s (~4,820 tok/s) | 2.9 / 3.0 s |
+| `embed` | batch 16, 16 in flight | 22.4 passages/s (~4,900 tok/s) | 6.9 / 11.5 s |
+| `rerank` | 1 pair per request, 1 in flight | 9.9 pairs/s | 0.10 / 0.10 s |
+| `rerank` | 1 pair per request, 32 in flight | 20.6 pairs/s (~4,780 tok/s) | 1.56 / 1.61 s |
+| `rerank` | 8 pairs per request, 4 in flight | 21.0 pairs/s | 1.52 / 1.57 s |
 | `parse` | 1 in flight | 0.53 pages/s | 1.9 / 1.9 s |
 | `parse` | 8 in flight | 1.95 pages/s | 4.1 / 4.3 s |
 | `parse` | 16 in flight | 2.45 pages/s (~1,490 output tok/s) | 6.5 / 9.1 s |
@@ -223,16 +224,20 @@ ones.
 
 | Service | Load time | GPU memory at rest | Highest seen after load |
 |:--|--:|--:|--:|
-| `embed` | 94 s | 17.1 GB | 25.0 GB |
-| `rerank` | 116 s | 17.1 GB | 28.8 GB |
+| `embed` | 78 s | 17.3 GB | 25.4 GB |
+| `rerank` | 72 s | 17.3 GB | 28.8 GB |
 | `parse` | 123 s | 2.8 GB | 3.4 GB |
 
-(GB here is MiB / 1,000, as in the tutorials.)
+(GB here is MiB / 1,000, as in the tutorials. "Highest seen" covers all runs, including vLLM 0.32.0 and
+requests of 64 pairs; budget for it.)
 
 Observations:
 
-- `embed` and `rerank` are compute-bound: larger batches or more requests in flight stop helping at
-  about 23 passages/s and 21 pairs/s, while latency keeps rising.
+- The BF16 8B `embed` and `rerank` are compute-bound: larger batches or more requests in flight stop
+  helping at about 22 passages/s and 21 pairs/s, while latency keeps rising.
+- vLLM 0.34.0 and 0.32.0 gave the same scores and, within a few percent, the same speed. Between two
+  starts of one server, BF16 speed also moved by a few percent, and by up to 13% for `rerank` at 1 in
+  flight.
 - `parse` peaks at 16 in flight; at 32 its KV cache is over 90% full and throughput dips.
 - Batched `rerank` pairs used the same token count as single requests and scored within 0.018 (on 32
   pairs with logits from about -4 to -0.6). Single requests sent concurrently differ from sequential ones by the same
@@ -260,6 +265,99 @@ made harder also carry quality scores, from the older and easier set; the `datas
 - The real `parse` errors left are on small print, where a few words and numbers are misread.
 - A model can score slightly differently on another run, because scores depend on how the engine batches
   requests. For `rerank`, one comparison on an earlier data set gave a mean Spearman of 0.996.
+
+### Smaller and quantized checkpoints
+
+The embedder and reranker also come as 1B models and as NVFP4 (4-bit) checkpoints.
+Each is a profile in `config/aux-models.yaml` (`reference`, `quality`, `fast-bf16`, `fast`; see
+[Tutorial 2](tutorial-2-embedding-model.md#other-checkpoints) and
+[Tutorial 3](tutorial-3-reranking-model.md#other-checkpoints)). All eight ran on
+vLLM 0.34.0 at memory fraction 0.3, one at a time, with the server flags of each model card, 256
+synthetic passages or pairs of about 200 words and 3 repeats per cell. Each was started once.
+
+Speed in passages/s (`embed`) and pairs/s (`rerank`), with p50 latency at 1 in flight:
+
+| Checkpoint | 1 per request, 1 in flight | 1 per request, 16 in flight | 16 per request, 1 in flight | 64 per request, 16 in flight |
+|:--|:--|--:|--:|--:|
+| Embed 8B BF16 | 10.0 (100 ms) | 20.6 | 20.0 | 22.4 |
+| Embed 8B NVFP4 | 26.6 (38 ms) | 58.4 | 52.2 | 34.8 |
+| Embed 1B BF16 | 50.3 (20 ms) | 156 | 136 | 165 |
+| Embed 1B NVFP4 | 80.9 (12 ms) | 302 | 239 | 256 |
+
+| Checkpoint | 1 per request, 1 in flight | 1 per request, 8 in flight | 1 per request, 32 in flight | 32 per request, 4 in flight |
+|:--|:--|--:|--:|--:|
+| Rerank 8B BF16 | 9.9 (101 ms) | 17.4 | 20.6 | 21.1 |
+| Rerank 8B NVFP4 | 26.8 (37 ms) | 52.0 | 49.7 | 33.2 |
+| Rerank 1B BF16 | 50.9 (20 ms) | 143 | 148 | 155 |
+| Rerank 1B NVFP4 | 79.6 (13 ms) | 240 | 152 | 222 |
+
+Size and memory:
+
+| Checkpoint | Download | Load time, nothing cached | GPU memory at rest / after the grid |
+|:--|--:|--:|:--|
+| Embed 8B BF16 | 16.8 GB | 78 s | 17.3 / 24.6 GB |
+| Embed 8B NVFP4 | 5.5 GB | 271 s | 6.6 / 17.6 GB |
+| Embed 1B BF16 | 3.1 GB | 72 s | 3.7 / 7.9 GB |
+| Embed 1B NVFP4 | 1.3 GB | 155 s | 5.4 / 5.6 GB |
+| Rerank 8B BF16 | 16.8 GB | 72 s | 17.3 / 26.9 GB |
+| Rerank 8B NVFP4 | 5.5 GB | 274 s | 6.6 / 17.6 GB |
+| Rerank 1B BF16 | 3.1 GB | 67 s | 3.7 / 8.5 GB |
+| Rerank 1B NVFP4 | 1.4 GB | 104 s | 2.4 / 5.2 GB |
+
+Quality on the labelled set. "Top-5 shared" is how much of the BF16 8B model's top five the checkpoint
+also puts in its top five, averaged over the 30 queries. One query is 0.033 of recall.
+
+| Checkpoint | recall@1 | recall@5 | nDCG@10 | Top-5 shared |
+|:--|--:|--:|--:|--:|
+| Embed 8B BF16 | 0.90 | 1.00 | 0.954 | (reference) |
+| Embed 8B NVFP4 | 0.87 | 1.00 | 0.942 | 0.96 |
+| Embed 1B BF16 | 0.83 | 0.97 | 0.924 | 0.81 |
+| Embed 1B NVFP4 | 0.80 | 0.97 | 0.908 | 0.84 |
+| Rerank 8B BF16 | 0.93 | 1.00 | 0.975 | (reference) |
+| Rerank 8B NVFP4 | 0.97 | 1.00 | 0.988 | 0.94 |
+| Rerank 1B BF16 | 0.83 | 1.00 | 0.934 | 0.85 |
+| Rerank 1B NVFP4 | 0.83 | 1.00 | 0.930 | 0.83 |
+
+- **8B NVFP4** scores close to BF16 on this set and uses less memory. It is about 2.7 times faster for
+  single requests, but the lead shrinks as requests get larger, so send small ones: the best rates were
+  at 1 per request with 16 (`embed`) or 8 (`rerank`) in flight. Its first load takes about 4.5 minutes;
+  see "Start-up" below for later ones.
+- **1B** checkpoints are 7 to 13 times faster at their best and much smaller, but rank worse. A rough
+  guide: 1B for development and quick runs, 8B where the results matter.
+- **Rerank 1B NVFP4** slowed at 32 single requests in flight (p95 0.54 s); 8 in flight or batched
+  requests avoid it.
+- **Do not mix vectors** from different checkpoints in one index. 1B vectors have 2048 dimensions, not
+  4096. 8B NVFP4 vectors for the same text have a mean cosine similarity of 0.986 (lowest 0.977) with
+  BF16's; its model card calls the two interchangeable, so check retrieval on your own data before
+  relying on that.
+- A set of 30 queries can show that a checkpoint is worse. It cannot show that two close ones are equal.
+  Scores also move a little between runs: the 1B BF16 reranker had nDCG@10 0.934 here and 0.946 on a
+  later start, because one query's first two documents score 0.0002 apart.
+
+### Start-up, text-only mode and CUDA graph sizes
+
+The launcher keeps vLLM's compile cache and FlashInfer's kernel tuning in `~/.cache/aie-local-llm`
+(about 190 MB after all profiles; `cache_dir` in the config). Seconds from container start to ready:
+
+| Profile | `embed` first / later | `rerank` first / later |
+|:--|--:|--:|
+| `reference` | 74 / 57 | 68 / 57 |
+| `quality` | 269 / 52 | 66 / 52 |
+| `fast-bf16` | 62 / 56 | 61 / 56 |
+| `fast` | 142 / 99 | 70 / 57 |
+
+The parser took 147 s, then 129 s. The embedders ran first, so the rerankers' "first" starts already had
+the tuned kernels of the same size; with nothing cached `rerank` `quality` took 274 s. Load times vary by
+up to 30 s between starts. Results on the labelled set were the same with the cache.
+
+- **`--text-only`** (no image input; BF16 8B `embed` and `rerank`): labelled results matched the reference
+  as closely as with images on, speed was within 4%, and GPU memory was about 1 GB lower at rest (16.0
+  against 17.1 GB) and 1 to 2 GB lower after a short grid. It is off by default.
+- **Sparse CUDA graph sizes** (`--cudagraph-capture-sizes`, the list on the 1B NVFP4 embedder's model
+  card): on the 1B BF16 embedder and the 1B NVFP4 reranker, speed stayed within 5%, loading took about 60 s
+  longer and memory at rest rose by about 3.5 GB. They are not used there. On the 1B NVFP4 embedder, the
+  `fast` profile keeps them: up to 17% faster for small requests with several in flight, for about 50 s
+  more load time and the same memory after load.
 
 ### Parser settings: repetition penalty, memory fraction and draft model
 
@@ -297,5 +395,8 @@ in seconds); memory is at rest and after the throughput grid.
   nothing.
 - **Restarts:** the same settings on a new server gave the same text and scores. Speed repeated within 1%
   up to 16 in flight; at 32 it moved by about 4%, along with the KV cache size vLLM picked at startup.
+- **vLLM 0.34.0:** at memory fraction 0.04 the parser does not start on it (0.05 GiB of KV cache where
+  0.41 GiB is needed). At 0.05 it gave the same text on every page, speed within 2% and 3.2 / 3.9 GB of
+  GPU memory. The script stays on 0.33.0.
 
 Raw results: [`bench/results/`](../bench/results/) and `bench/results/aux_results.csv`.

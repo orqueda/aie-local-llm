@@ -59,6 +59,9 @@ until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health | grep
 echo "LLM ready"
 ```
 
+The three smaller services can also be started with one command, which waits for each in turn:
+`uv run python -m app.aux_models up all` (`status` shows their memory, `down all` stops them).
+
 Same flags as [Tutorial 1](tutorial-1-run-a-local-llm.md#1-launch-vllm-with-this-model) — without them,
 `Qwen/Qwen3.5-9B` reasons by default, and every chat request in step 3 comes back with a long
 `<think>...</think>` block ahead of the actual answer.
@@ -95,6 +98,7 @@ ballpark, not an exact budget.
 
 The parser's defaults have changed since that measurement (memory fraction `0.04`, with its draft model
 on): it now holds ~3.4 GB at rest and ~4.1 GB under load, so allow about 0.5 GB more than the table.
+The embedder and reranker have moved to vLLM 0.34.0 since then and now hold ~17.3 GB each at rest.
 
 These are at-rest figures. Under heavy load the embedder grew to ~25 GB and the reranker to ~29 GB
 (each measured with large batches while the other services were idle), about 20 GB more than the table. Leave room for that if all

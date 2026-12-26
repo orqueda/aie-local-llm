@@ -12,6 +12,7 @@ endpoint. Any application that needs embeddings calls that endpoint directly; th
 ```bash
 nvidia-smi          # confirm the GPU is visible
 docker --version    # confirm Docker + the NVIDIA Container Toolkit are set up
+uv sync             # the launch script runs through uv
 ```
 
 Set an HF token so the download is authenticated. Copy `.env.example` to `.env` and fill in `HF_TOKEN`
@@ -22,8 +23,8 @@ there (never export a token directly on the command line, where it would land in
 # edit .env and set HF_TOKEN=hf_xxx  # https://huggingface.co/docs/hub/en/security-tokens
 ```
 
-`docker/nemotron-embed/run.sh` loads the repo-root `.env` itself and passes `HF_TOKEN` through to the
-container automatically — no need to export it in your shell.
+The launch script loads the repo-root `.env` itself and passes `HF_TOKEN` through to the container by
+name — no need to export it in your shell.
 
 ## 1. Launch vLLM with this model
 
@@ -33,7 +34,8 @@ bash docker/nemotron-embed/run.sh
 ```
 
 The first run downloads the model to `~/.cache/huggingface` (BF16 weights are ~16.75 GB) — expect this
-step to take a while depending on your network. Wait for it to come up:
+step to take a while depending on your network. The script returns when the server answers, or after 10
+minutes while it is still downloading. This loop waits in either case:
 
 ```bash
 until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8010/health | grep -q 200; do
@@ -85,6 +87,20 @@ curl -X POST http://127.0.0.1:8010/v2/embed \
 Vectors from different checkpoints or dimensions must not be mixed: re-embed your documents when you
 change the model. This model also supports Matryoshka dimension slicing and image input; see the model
 card for those request shapes.
+
+### Other checkpoints
+
+The same service has other checkpoints as named profiles in `config/aux-models.yaml`: `quality` (8B
+NVFP4), `fast-bf16` (1B BF16) and `fast` (1B NVFP4). Stop the running server first, then:
+
+```bash
+bash docker/nemotron-embed/run.sh --profile quality
+```
+
+Send the checkpoint's own name as `model`. Its container is named after the profile
+(`aie-local-llm-nemotron-embed-quality`). 1B vectors have 2048 dimensions. Keep a separate index for each
+checkpoint. Speed, memory and quality are compared in
+[Benchmarking](benchmarking.md#smaller-and-quantized-checkpoints).
 
 ## 3. Clean up
 

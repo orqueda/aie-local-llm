@@ -40,7 +40,8 @@ from bench import aux_identity as identity
 from bench import aux_quality as quality
 from bench.serve_bench import DEFAULT_SEED, memory_snapshot
 
-DEFAULT_CHAT_TEMPLATE = Path("docker/nemotron-rerank/.generated/reranker_chat_template.jinja")
+# Where the launcher (app/aux_models) writes the template it starts the server with.
+CHAT_TEMPLATE_DIR = Path("docker/nemotron-rerank/.generated")
 DEFAULT_RERANK_QUERY = "What is the deductible for the health plan?"
 
 # --------------------------------------------------------------------------------------------
@@ -423,7 +424,17 @@ class RerankConfig(ServiceConfig):
     batched_in_flight: list[int] = field(default_factory=lambda: [4, 8])
     passage_words: int = 200
     query: str = DEFAULT_RERANK_QUERY
-    chat_template: Path = DEFAULT_CHAT_TEMPLATE
+    chat_template: Path | None = None  # None: the one the server was started with
+
+
+def served_template(flags: list[str]) -> Path | None:
+    """The local copy of the file given to the server's ``--chat-template``; the last one wins."""
+    names = [
+        Path(value).name
+        for flag, value in zip(flags, flags[1:], strict=False)
+        if flag == "--chat-template"
+    ]
+    return CHAT_TEMPLATE_DIR / names[-1] if names else None
 
 
 def classify_pair(
@@ -494,7 +505,7 @@ def measure_rerank(client: httpx.Client, cfg: RerankConfig) -> dict[str, Any]:
         grid.append(_grid_cell(cfg.label, keys, send_pair, [docs] * cfg.repeats, workers))
     result: dict[str, Any] = {"unit": "pairs", "grid": grid}
 
-    if not cfg.chat_template.is_file():
+    if cfg.chat_template is None or not cfg.chat_template.is_file():
         result["batched_error"] = (
             f"no chat template at {cfg.chat_template}; docker/nemotron-rerank/run.sh creates it"
         )
@@ -776,13 +787,16 @@ def run_benchmark(
     if save_reference:
         save_reference.parent.mkdir(parents=True, exist_ok=True)
     client = httpx.Client(timeout=cfg.timeout_s, limits=httpx.Limits(max_connections=None))
+    server = identity.server_identity(client, cfg.base_url, cfg.model, cfg.container)
+    if isinstance(cfg, RerankConfig) and cfg.chat_template is None:
+        cfg.chat_template = served_template(server.get("server_flags", []))
     result: dict[str, Any] = {
         "service": service,
         "label": cfg.label,
         "model": cfg.model,
         "config": asdict(cfg),
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "identity": identity.server_identity(client, cfg.base_url, cfg.model, cfg.container),
+        "identity": server,
         "memory_before": memory_snapshot(None),
         "gpu_memory_mib": identity.gpu_memory_mib(cfg.container),
     }
@@ -892,7 +906,12 @@ def build_parser() -> argparse.ArgumentParser:
     rerank.add_argument("--batched-in-flight", type=_parse_int_list, default=[4, 8])
     rerank.add_argument("--passage-words", type=int, default=200)
     rerank.add_argument("--query", default=DEFAULT_RERANK_QUERY)
-    rerank.add_argument("--chat-template", type=Path, default=DEFAULT_CHAT_TEMPLATE)
+    rerank.add_argument(
+        "--chat-template",
+        type=Path,
+        default=None,
+        help="default: the file the running server was started with",
+    )
 
     parse = parsers["parse"]
     parse.add_argument(

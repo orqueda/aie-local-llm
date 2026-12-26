@@ -13,6 +13,7 @@ already produced — not for generating text.
 ```bash
 nvidia-smi          # confirm the GPU is visible
 docker --version    # confirm Docker + the NVIDIA Container Toolkit are set up
+uv sync             # the launch script runs through uv
 ```
 
 Set an HF token so the download is authenticated. Copy `.env.example` to `.env` and fill in `HF_TOKEN`
@@ -23,8 +24,8 @@ there (never export a token directly on the command line, where it would land in
 # edit .env and set HF_TOKEN=hf_xxx  # https://huggingface.co/docs/hub/en/security-tokens
 ```
 
-`docker/nemotron-rerank/run.sh` loads the repo-root `.env` itself and passes `HF_TOKEN` through to the
-container automatically — no need to export it in your shell.
+The launch script loads the repo-root `.env` itself and passes `HF_TOKEN` through to the container by
+name — no need to export it in your shell.
 
 ## 1. Launch vLLM with this model
 
@@ -34,8 +35,8 @@ bash docker/nemotron-rerank/run.sh
 ```
 
 Before pulling the image, the script generates a chat-template file from the model's own tokenizer and
-caches it under `docker/nemotron-rerank/.generated/` (gitignored — this is derived from the model, not
-source-controlled; delete the directory to force it to regenerate, e.g. after changing the pinned image).
+caches it under `docker/nemotron-rerank/.generated/`, one file per model and revision (gitignored — this is
+derived from the model, not source-controlled; delete the directory to force it to regenerate).
 The first full run also downloads the model's BF16 weights (~16.75 GB). Wait for it to come up:
 
 ```bash
@@ -70,8 +71,22 @@ curl -X POST http://127.0.0.1:8011/classify \
 
 With `use_activation: false`, `data[0].probs[0]` is a raw relevance logit, not a 0-1 probability — compare
 scores for the same query across candidates, higher (less negative) means more relevant. A relevant
-document for that query scores around `-1.32`; swapping in an unrelated document (e.g. "Bananas are a
-good source of potassium.") for the same query scores around `-3.90` — clearly lower.
+document for that query scores around `-1.15`; swapping in an unrelated document (e.g. "Bananas are a
+good source of potassium.") for the same query scores around `-3.83` — clearly lower.
+
+### Other checkpoints
+
+The same service has other checkpoints as named profiles in `config/aux-models.yaml`: `quality` (8B
+NVFP4), `fast-bf16` (1B BF16) and `fast` (1B NVFP4). Stop the running server first, then:
+
+```bash
+bash docker/nemotron-rerank/run.sh --profile quality
+```
+
+Send the checkpoint's own name as `model`. Its container is named after the profile
+(`aie-local-llm-nemotron-rerank-quality`). Scores from different checkpoints are not on a common scale.
+Speed, memory and quality are compared in
+[Benchmarking](benchmarking.md#smaller-and-quantized-checkpoints).
 
 ## 3. Clean up
 

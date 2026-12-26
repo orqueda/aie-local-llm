@@ -203,16 +203,26 @@ The same applies to any other model hosted this way — see "Hosting other model
 
 ### Hosting other models
 
-`docker/nemotron-embed/run.sh`, `docker/nemotron-rerank/run.sh` and `docker/nemotron-parse/run.sh` each
-launch one model (an embedder, a reranker, a document-parsing model) as its own vLLM-served container,
-on its own loopback port, independent of the chat engine and of each other. Same pattern as the chat
-engines: pinned image, env vars for the tunable parameters (port, memory fraction, model id), a health
-check. These are standalone hosting scripts — nothing in this gateway calls them; call their OpenAI-
-compatible endpoints directly from whatever application needs them (the reranker exposes `/classify`
-rather than `/score`/`/rerank` — see the comment at the top of `docker/nemotron-rerank/run.sh` for why).
+Three more models (an embedder, a reranker, a document parser) each run as their own vLLM container on
+their own loopback port, independent of the chat engine and of each other. Nothing in this gateway calls
+them; call their endpoints directly from whatever application needs them.
+
+```bash
+uv run python -m app.aux_models up embed                    # or rerank, parse, all
+uv run python -m app.aux_models up embed --profile quality  # another checkpoint
+uv run python -m app.aux_models status                      # model, address, state, GPU memory
+uv run python -m app.aux_models down all                    # stops only what this tool started
+uv run python -m app.aux_models profiles
+```
+
+`up` returns when the service answers. Images, checkpoints, pinned revisions, ports and memory fractions
+are in `config/aux-models.yaml`; `docker/nemotron-{embed,rerank,parse}/run.sh` start the same services
+and still accept the `NEMOTRON_*` variables. See [Auxiliary services](docs/aux-services.md) for what a
+client must send.
 Each has its own tutorial with a worked request/response:
 [embedder](docs/tutorial-2-embedding-model.md), [reranker](docs/tutorial-3-reranking-model.md),
-[parser](docs/tutorial-4-document-parsing-model.md).
+[parser](docs/tutorial-4-document-parsing-model.md). The embedder and reranker also come as smaller and
+4-bit checkpoints, compared in [Benchmarking](docs/benchmarking.md#smaller-and-quantized-checkpoints).
 
 Watch `--gpu-memory-utilization` when serving a small model this way: it's a fraction of this machine's
 *entire* unified memory pool, not of the model's own footprint, so a value that's reasonable for a

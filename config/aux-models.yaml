@@ -1,0 +1,118 @@
+# Models hosted next to the chat engine, each in its own container on its own loopback port.
+# Start one with:  uv run python -m app.aux_models up <service|all> [--profile NAME]
+#
+# A service's settings apply to all its profiles. A profile names a checkpoint, pins its revision and
+# may add or replace server flags. A flag's value is sent as written: a mapping as JSON, a list as
+# several values ("8..248..8" expands to 8, 16, ... 248), true as a bare switch, null as left out.
+#
+# Memory and speed figures per profile: docs/benchmarking.md. Budget for the memory in use after
+# load, which is well above the figure at rest.
+
+# Compile and kernel-tuning caches, kept between starts. null turns this off.
+cache_dir: ~/.cache/aie-local-llm
+
+services:
+  embed:
+    kind: embeddings
+    container: aie-local-llm-nemotron-embed
+    port: 8010
+    # The NVFP4 checkpoints need vLLM 0.34.0.
+    image: vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
+    max_model_len: 32768
+    # A fraction of the whole unified memory pool, not of the model's size.
+    gpu_memory_utilization: 0.3
+    flags:
+      --dtype: bfloat16
+      --compilation-config: {compile_mm_encoder: true}
+      --chat-template-content-format: openai
+    # Applied by --text-only: no image support.
+    text_only_flags:
+      --compilation-config: null
+      --limit-mm-per-prompt: {image: 0}
+    profile: reference
+    profiles:
+      reference:
+        description: 8B BF16, 4096 dimensions. The reference for quality.
+        model: nvidia/Nemotron-3.5-Embed-8B-BF16
+        revision: a9e9f4e2bcfbebc07bfc37f415e90ec88e3ed894
+      quality:
+        description: 8B NVFP4, 4096 dimensions. Close to the reference, faster, less memory.
+        model: nvidia/Nemotron-3.5-Embed-8B-NVFP4
+        revision: 4b87b4556ec5320fe8fec698c2f56c8dbd3c2040
+        flags:
+          --runner: pooling
+          --limit-mm-per-prompt: {image: 1}
+          --pooler-config: {seq_pooling_type: MEAN, use_activation: true}
+      fast-bf16:
+        description: 1B BF16, 2048 dimensions. For development; ranks worse than the 8B.
+        model: nvidia/Nemotron-3.5-Embed-1B-BF16
+        revision: ab4d88adee8bd90a9435da5cc3c44088d9e9faa1
+      fast:
+        description: 1B NVFP4, 2048 dimensions. For smoke runs; ranks worse than the 8B.
+        model: nvidia/Nemotron-3.5-Embed-1B-NVFP4
+        revision: 568022c49584f4b9b596f43070ec9b1f5e7480e5
+        flags:
+          # From the model card.
+          --cudagraph-capture-sizes:
+            [1, 2, 4, 8..248..8, 256..4096..16, 4224..8192..128, 8448..16384..256, 16896..32768..512]
+
+  rerank:
+    kind: classify
+    container: aie-local-llm-nemotron-rerank
+    port: 8011
+    image: vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
+    max_model_len: 32768
+    gpu_memory_utilization: 0.3
+    # Generate the model's chat template from its tokenizer and start the server with it.
+    chat_template: true
+    flags:
+      # /classify; the model card warns that /score and /rerank can mishandle image placeholders.
+      --runner: pooling
+      --dtype: bfloat16
+      --compilation-config: {compile_mm_encoder: true}
+      --limit-mm-per-prompt: {image: 1}
+      --pooler-config: {seq_pooling_type: MEAN, use_activation: false}
+      --chat-template-content-format: openai
+    text_only_flags:
+      --compilation-config: null
+      --limit-mm-per-prompt: {image: 0}
+    profile: reference
+    profiles:
+      reference:
+        description: 8B BF16. The reference for quality.
+        model: nvidia/Nemotron-3.5-Rerank-8B-BF16
+        revision: a83e1ff1cc02745110586d723807b0ee0e09c422
+      quality:
+        description: 8B NVFP4. Close to the reference, faster, less memory.
+        model: nvidia/Nemotron-3.5-Rerank-8B-NVFP4
+        revision: b96668bf1022b52a9ea357ea118104c6327bb72d
+      fast-bf16:
+        description: 1B BF16. For development; ranks worse than the 8B.
+        model: nvidia/Nemotron-3.5-Rerank-1B-BF16
+        revision: d92998e5f2759b9668c592dc1a7bd41fc8448ef6
+      fast:
+        description: 1B NVFP4. For smoke runs; ranks worse than the 8B.
+        model: nvidia/Nemotron-3.5-Rerank-1B-NVFP4
+        revision: 0f4b9b908e6ea0ae6669e9158672f899ef9fb307
+
+  parse:
+    kind: chat
+    container: aie-local-llm-nemotron-parse
+    port: 8012
+    # On 0.34.0 this model starts only with a memory fraction of 0.05 instead of 0.04.
+    image: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+    max_model_len: 16384
+    gpu_memory_utilization: 0.04
+    # Requests in one batch; null leaves vLLM's default.
+    max_num_seqs: null
+    # Speculative decoding with the DFlash2 draft model in the model's repository: tokens drafted per
+    # step, up to 32; 0 turns it off. It needs a memory fraction above 0.03.
+    draft_tokens: 16
+    flags:
+      --trust-remote-code: true
+    profile: reference
+    profiles:
+      reference:
+        description: Document parser, BF16, with its draft model.
+        model: nvidia/Nemotron-3.5-Parse
+        revision: c06ae3d0360b0c7ad02dd2c8ca678eb8d379f423

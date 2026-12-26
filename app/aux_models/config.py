@@ -1,0 +1,182 @@
+"""``config/aux-models.yaml``, and how a profile and environment variables turn into one server."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.core.config import load_yaml
+
+FlagValue = bool | int | float | str | list[int | str] | dict[str, Any] | None
+
+_RANGE = re.compile(r"^(\d+)\.\.(\d+)\.\.(\d+)$")
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Profile(_Strict):
+    description: str
+    model: str
+    revision: str | None = None
+    flags: dict[str, FlagValue] = Field(default_factory=dict)
+
+
+class Service(_Strict):
+    kind: Literal["embeddings", "classify", "chat"]
+    container: str
+    port: int = Field(gt=0, lt=65536)
+    image: str
+    max_model_len: int = Field(gt=0)
+    gpu_memory_utilization: float = Field(gt=0, le=1)
+    max_num_seqs: int | None = Field(default=None, gt=0)
+    draft_tokens: int = Field(default=0, ge=0, le=32)
+    chat_template: bool = False
+    flags: dict[str, FlagValue] = Field(default_factory=dict)
+    text_only_flags: dict[str, FlagValue] | None = None
+    profile: str
+    profiles: dict[str, Profile]
+
+    @field_validator("image")
+    @classmethod
+    def _pinned(cls, image: str) -> str:
+        if "@sha256:" not in image:
+            raise ValueError(f"image must be pinned by digest: {image}")
+        return image
+
+    @model_validator(mode="after")
+    def _default_profile_exists(self) -> Self:
+        if self.profile not in self.profiles:
+            raise ValueError(f"default profile {self.profile!r} is not one of the profiles")
+        return self
+
+
+class AuxConfig(_Strict):
+    cache_dir: str | None = None
+    services: dict[str, Service]
+
+
+def load_config() -> AuxConfig:
+    return AuxConfig.model_validate(load_yaml("aux-models"))
+
+
+@dataclass(frozen=True)
+class Server:
+    """Everything needed to start one container."""
+
+    service: str
+    profile: str
+    description: str
+    container: str
+    port: int
+    image: str
+    model: str
+    revision: str | None
+    max_model_len: str
+    gpu_memory_utilization: str
+    max_num_seqs: int | None
+    draft_tokens: int
+    chat_template: bool
+    flags: dict[str, FlagValue]
+    extra_args: list[str]
+
+
+def env_prefix(service: str) -> str:
+    return f"NEMOTRON_{service.upper()}_"
+
+
+def resolve(
+    config: AuxConfig,
+    service: str,
+    profile: str | None = None,
+    *,
+    port: int | None = None,
+    text_only: bool = False,
+    env: Mapping[str, str] | None = None,
+) -> Server:
+    """One service's server settings.
+
+    ``NEMOTRON_<SERVICE>_{MODEL,REVISION,IMAGE,PORT,MAX_MODEL_LEN,GPU_MEMORY_UTILIZATION,
+    EXTRA_ARGS}`` and ``NEMOTRON_PARSE_DRAFT_TOKENS`` override the file. A ``_MODEL`` that a profile
+    lists selects that profile, unless one is named.
+    """
+    if service not in config.services:
+        raise ValueError(f"no service {service!r}; known: {', '.join(config.services)}")
+    spec = config.services[service]
+    values = env or {}
+
+    def get(name: str) -> str | None:
+        return values.get(env_prefix(service) + name) or None
+
+    model = get("MODEL")
+    listed = next((n for n, p in spec.profiles.items() if p.model == model), None)
+    name = profile or listed or spec.profile
+    if name not in spec.profiles:
+        raise ValueError(f"{service} has no profile {name!r}; known: {', '.join(spec.profiles)}")
+    chosen = spec.profiles[name]
+    model = model or chosen.model
+    own = model == chosen.model  # another model takes neither this profile's flags nor its revision
+
+    flags = dict(spec.flags)
+    if own:
+        flags |= chosen.flags
+    if text_only:
+        if spec.text_only_flags is None:
+            raise ValueError(f"{service} has no text-only mode")
+        flags |= spec.text_only_flags
+
+    draft = str(spec.draft_tokens)
+    if spec.draft_tokens or service == "parse":
+        draft = get("DRAFT_TOKENS") or draft
+        if not (draft.isdecimal() and int(draft) <= 32):
+            raise ValueError(
+                f"{env_prefix(service)}DRAFT_TOKENS must be a number from 0 to 32, got {draft!r}"
+            )
+
+    return Server(
+        service=service,
+        profile=name,
+        description=chosen.description if own else f"{model}, not a listed profile",
+        container=spec.container if name == spec.profile else f"{spec.container}-{name}",
+        port=port or int(get("PORT") or spec.port),
+        image=get("IMAGE") or spec.image,
+        model=model,
+        revision=get("REVISION") or (chosen.revision if own else None),
+        max_model_len=get("MAX_MODEL_LEN") or str(spec.max_model_len),
+        gpu_memory_utilization=get("GPU_MEMORY_UTILIZATION") or str(spec.gpu_memory_utilization),
+        max_num_seqs=spec.max_num_seqs,
+        draft_tokens=int(draft),
+        chat_template=spec.chat_template,
+        flags=flags,
+        # Split on whitespace only, so that JSON values keep their quotes.
+        extra_args=(get("EXTRA_ARGS") or "").split(),
+    )
+
+
+def _expand(item: int | str) -> list[str]:
+    match = _RANGE.match(str(item))
+    if not match:
+        return [str(item)]
+    first, last, step = map(int, match.groups())
+    return [str(n) for n in range(first, last + 1, step)]
+
+
+def flag_args(flags: Mapping[str, FlagValue]) -> list[str]:
+    args: list[str] = []
+    for flag, value in flags.items():
+        if value is None or value is False:
+            continue
+        args.append(flag)
+        if isinstance(value, dict):
+            args.append(json.dumps(value, separators=(",", ":")))
+        elif isinstance(value, list):
+            args += [n for item in value for n in _expand(item)]
+        elif value is not True:
+            args.append(str(value))
+    return args

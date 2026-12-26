@@ -14,6 +14,7 @@ page image and returns its content as text/markdown. It's served through the pla
 ```bash
 nvidia-smi          # confirm the GPU is visible
 docker --version    # confirm Docker + the NVIDIA Container Toolkit are set up
+uv sync             # the launch script runs through uv
 ```
 
 Set an HF token so the download is authenticated. Copy `.env.example` to `.env` and fill in `HF_TOKEN`
@@ -24,8 +25,8 @@ there (never export a token directly on the command line, where it would land in
 # edit .env and set HF_TOKEN=hf_xxx  # https://huggingface.co/docs/hub/en/security-tokens
 ```
 
-`docker/nemotron-parse/run.sh` loads the repo-root `.env` itself and passes `HF_TOKEN` through to the
-container automatically — no need to export it in your shell.
+The launch script loads the repo-root `.env` itself and passes `HF_TOKEN` through to the container by
+name — no need to export it in your shell.
 
 ## 1. Launch vLLM with this model
 
@@ -34,9 +35,9 @@ cd aie-local-llm
 bash docker/nemotron-parse/run.sh
 ```
 
-This model needs a newer vLLM build than the other engines in this repo, so it's pinned to its own
-image tag (`v0.33.0`, vs. `v0.32.0` elsewhere) — see the comment at the top of the script. Wait for it
-to come up:
+This model is pinned to its own image tag (`v0.33.0`; the embedder and reranker use `v0.34.0`, the chat
+engines `v0.32.0` or their own); its settings are in `config/aux-models.yaml`. The script returns when the
+server answers. To check:
 
 ```bash
 until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8012/health | grep -q 200; do
