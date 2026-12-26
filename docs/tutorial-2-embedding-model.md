@@ -124,7 +124,7 @@ uvx --from 'huggingface_hub[cli]' hf cache rm model/nvidia/Nemotron-3.5-Embed-8B
 | `/health` never returns 200 | Model still downloading/loading | `docker logs -f aie-local-llm-nemotron-embed` and wait |
 | `/v1/embeddings` returns 404 or a model-not-found error | `model` in the request body doesn't match `NEMOTRON_EMBED_MODEL` the container was launched with | `curl http://127.0.0.1:8010/v1/models` to see the served name |
 | `docker logs` shows "sending unauthenticated requests to the HF Hub" | `HF_TOKEN` isn't set in `.env` | Set it in `.env` (see step 0), then `bash docker/stop.sh` and relaunch |
-| `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv` shows much more than ~17 GB | Normal after heavy use: memory grew to ~25 GB under large batches | Budget for the higher figure, or send smaller batches |
+| `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv` shows much more than ~17 GB | Normal after heavy use: memory grew to ~25 GB under large batches | Budget for the higher figure, or send smaller batches. Lowering `NEMOTRON_EMBED_GPU_MEMORY_UTILIZATION` does not help: this model has no KV cache for it to size |
 
 ## Next step
 

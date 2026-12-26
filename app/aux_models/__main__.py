@@ -49,6 +49,14 @@ def build_parser(services: Sequence[str]) -> argparse.ArgumentParser:
 
 
 def _servers(config: AuxConfig, args: argparse.Namespace) -> list[Server]:
+    servers = _resolve(config, args)
+    for server in servers:
+        for name in server.ignored:
+            print(f"{name} is ignored: --profile {server.profile} was given", file=sys.stderr)
+    return servers
+
+
+def _resolve(config: AuxConfig, args: argparse.Namespace) -> list[Server]:
     if args.service != "all":
         return [
             resolve(

@@ -19,7 +19,8 @@ services:
     # The NVFP4 checkpoints need vLLM 0.34.0.
     image: vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
     max_model_len: 32768
-    # A fraction of the whole unified memory pool, not of the model's size.
+    # A fraction of the whole unified memory pool, not of the model's size. It sizes the KV cache only:
+    # vLLM reports none for this model or the reranker, so it does not limit their memory.
     gpu_memory_utilization: 0.3
     flags:
       --dtype: bfloat16

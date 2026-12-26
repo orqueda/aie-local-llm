@@ -383,8 +383,9 @@ in seconds); memory is at rest and after the throughput grid.
 | 1.0 | 0.04 | 32 | 2.03 (0.5 / 0.5) | 3.66 (2.2 / 2.2) | 3.75 (4.2 / 5.9) | 3.81 (8.1 / 13.0) | 3.9 / 5.8 | 0.4% / 0.4% |
 
 - **Draft model:** on the labelled pages it produced the same text as the run without it (similarity 1.0
-  on every page, also at penalty 1.1), with no truncated pages. It drafts from text only (vLLM logs that it
-  does not use the image embeddings). Its speed-up was measured on random-word pages and may differ on
+  on every page, also at penalty 1.1), with no truncated pages; the penalty 1.0 comparison is
+  `bench/results/parse-v033-draft0-f0.04.json`. It drafts from text only (vLLM logs that it does not use the
+  image embeddings). Its speed-up was measured on random-word pages and may differ on
   other documents. It does not start at memory fraction 0.03: vLLM reports 0.06 GiB of KV cache where
   0.41 GiB is needed.
 - **Repetition penalty:** 1.1, the model card's value, dropped two lines on one

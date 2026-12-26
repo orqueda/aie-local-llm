@@ -24,7 +24,9 @@ VLLM_PORT=${VLLM_PORT:-8000}
 VLLM_MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-4096}
 # Fraction of the whole unified memory pool (shared with the CPU and every other service on this
 # machine) that vLLM reserves for weights plus KV cache. Size it from your memory budget.
-VLLM_GPU_MEMORY_UTILIZATION=${VLLM_GPU_MEMORY_UTILIZATION:-0.4}
+# A fraction of the whole shared memory pool. vLLM sizes its KV cache from it, so a lower value leaves
+# room for other services to grow under load.
+VLLM_GPU_MEMORY_UTILIZATION=${VLLM_GPU_MEMORY_UTILIZATION:-0.3}
 # Extra flags appended as-is, e.g. VLLM_EXTRA_ARGS="--quantization modelopt_fp4" for an NVFP4 checkpoint.
 VLLM_EXTRA_ARGS=${VLLM_EXTRA_ARGS:-}
 # Multi-token prediction: off by default. Set to a token count (e.g. 3, vLLM's own recommended

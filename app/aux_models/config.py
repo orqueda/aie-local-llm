@@ -85,6 +85,8 @@ class Server:
     chat_template: bool
     flags: dict[str, FlagValue]
     extra_args: list[str]
+    ignored: tuple[str, ...] = ()
+    """Variables that were set but lost to a named profile."""
 
 
 def env_prefix(service: str) -> str:
@@ -102,9 +104,16 @@ def resolve(
 ) -> Server:
     """One service's server settings.
 
-    ``NEMOTRON_<SERVICE>_{MODEL,REVISION,IMAGE,PORT,MAX_MODEL_LEN,GPU_MEMORY_UTILIZATION,
-    EXTRA_ARGS}`` and ``NEMOTRON_PARSE_DRAFT_TOKENS`` override the file. A ``_MODEL`` that a profile
-    lists selects that profile, unless one is named.
+    ``NEMOTRON_<SERVICE>_{IMAGE,PORT,MAX_MODEL_LEN,GPU_MEMORY_UTILIZATION,EXTRA_ARGS}`` and
+    ``NEMOTRON_PARSE_DRAFT_TOKENS`` override the file, with or without a named ``profile``. The
+    ``port`` argument overrides ``_PORT``. The model and its revision are decided as follows.
+
+    With ``profile``: that profile's model and revision. ``NEMOTRON_<SERVICE>_MODEL`` and
+    ``_REVISION`` are ignored, and the ones that were set are returned in ``Server.ignored``.
+
+    Without it: a ``_MODEL`` that a profile lists selects that profile; an unlisted one runs with
+    the default profile's container name but none of its flags or its revision. ``_REVISION``
+    applies.
     """
     if service not in config.services:
         raise ValueError(f"no service {service!r}; known: {', '.join(config.services)}")
@@ -114,7 +123,11 @@ def resolve(
     def get(name: str) -> str | None:
         return values.get(env_prefix(service) + name) or None
 
-    model = get("MODEL")
+    ignored = tuple(
+        env_prefix(service) + key for key in ("MODEL", "REVISION") if profile and get(key)
+    )
+    model = None if profile else get("MODEL")
+    revision = None if profile else get("REVISION")
     listed = next((n for n, p in spec.profiles.items() if p.model == model), None)
     name = profile or listed or spec.profile
     if name not in spec.profiles:
@@ -147,7 +160,7 @@ def resolve(
         port=port or int(get("PORT") or spec.port),
         image=get("IMAGE") or spec.image,
         model=model,
-        revision=get("REVISION") or (chosen.revision if own else None),
+        revision=revision or (chosen.revision if own else None),
         max_model_len=get("MAX_MODEL_LEN") or str(spec.max_model_len),
         gpu_memory_utilization=get("GPU_MEMORY_UTILIZATION") or str(spec.gpu_memory_utilization),
         max_num_seqs=spec.max_num_seqs,
@@ -156,6 +169,7 @@ def resolve(
         flags=flags,
         # Split on whitespace only, so that JSON values keep their quotes.
         extra_args=(get("EXTRA_ARGS") or "").split(),
+        ignored=ignored,
     )
 
 

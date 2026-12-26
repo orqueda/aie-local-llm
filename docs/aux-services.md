@@ -4,6 +4,19 @@ The embedder, reranker and document parser are called directly, not through the 
 `uv run python -m app.aux_models up <embed|rerank|parse|all>`; settings and profiles are in
 `config/aux-models.yaml`. All ports are on `127.0.0.1`, with no authentication.
 
+Which model a service starts is decided in this order:
+
+1. **`--profile NAME`**: that profile's model and pinned revision. `NEMOTRON_<SERVICE>_MODEL` and
+   `NEMOTRON_<SERVICE>_REVISION` are ignored, and a notice names each one that was set.
+2. **`NEMOTRON_<SERVICE>_MODEL`**: a model that a profile lists selects that profile. Any other model runs
+   with neither a profile's flags nor its pinned revision.
+3. Otherwise, the service's default profile.
+
+Without `--profile`, `NEMOTRON_<SERVICE>_REVISION` replaces the revision. The other `NEMOTRON_<SERVICE>_*`
+variables (port, image, memory fraction, input length, draft tokens, extra arguments) apply in every case,
+and `--port` overrides the port variable. With `up all --profile NAME`, a service that has no profile of that
+name is treated as if `--profile` had not been given.
+
 For all three:
 
 - `model` is the checkpoint's own name (`GET /v1/models` shows it). There are no generic aliases, so a

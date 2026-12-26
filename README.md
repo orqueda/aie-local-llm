@@ -187,9 +187,9 @@ Ports, context length and memory settings are environment variables too; see the
 
 DGX Spark's CPU and GPU share one memory pool, so `--gpu-memory-utilization` (vLLM) and
 `--mem-fraction-static` (SGLang) are fractions of the **whole machine's** memory, not of a separate GPU.
-The scripts default to `0.4`, which leaves room for other services; raise it only when nothing else needs
-the memory. llama.cpp allocates its KV cache up front from `LLAMACPP_CTX_SIZE`. Note that `docker stats`
-does not show memory a container allocates on the GPU, and `nvidia-smi --query-gpu=memory.total` reports
+The vLLM script defaults to `0.3` and the SGLang and LMCache scripts to `0.4`, which leaves room for other
+services; raise it only when nothing else needs the memory. llama.cpp allocates its KV cache up front from
+`LLAMACPP_CTX_SIZE`. Note that `docker stats` does not show memory a container allocates on the GPU, and `nvidia-smi --query-gpu=memory.total` reports
 `N/A` on this unified-memory hardware. For how much a specific running container is using,
 `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv` attributes usage per
 process. For the box's real total/used at a glance (including non-GPU usage), read `/proc/meminfo`
@@ -229,7 +229,9 @@ Watch `--gpu-memory-utilization` when serving a small model this way: it's a fra
 large model can reserve a KV-cache budget many times a small model's own weight size. Tune it down
 (`docker/nemotron-parse/run.sh`'s default is much lower than the chat-engine scripts') and check the
 actual result with `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv` rather
-than assuming the flag's fraction maps linearly to a model's size.
+than assuming the flag's fraction maps linearly to a model's size. The fraction only sizes the KV cache: the
+embedder and reranker have none, so it does not limit their memory (see
+[Tutorial 5](docs/tutorial-5-run-everything-together.md#2-check-the-real-memory-budget)).
 
 ### Running engines safely
 

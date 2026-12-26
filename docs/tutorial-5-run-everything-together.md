@@ -79,41 +79,46 @@ nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv   # pe
 cat /proc/meminfo | awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}END{printf "Used: %.1f GB / %.1f GB\n",(t-a)/1048576,t/1048576}'   # box-wide total
 ```
 
-Measured on a quiet DGX Spark (no desktop session, nothing else running) with every script's own
-*default* `--gpu-memory-utilization` left untouched (parse `0.03`, embed `0.3`, rerank `0.3`, vLLM chat
-`0.4`) and `Qwen/Qwen3.5-9B` as the chat model:
+Measured on a DGX Spark with a desktop session and an editor open (5.8 GB in use and 1.7 GB already in swap
+before the first start), with each script's default `--gpu-memory-utilization` (parse `0.04`, embed `0.3`,
+rerank `0.3`, vLLM chat `0.3`) and `Qwen/Qwen3.5-9B` as the chat model. "Under load" means all four services
+busy at the same time: large batches and inputs close to 32,000 tokens to the embedder and reranker, 32 pages
+in flight to the parser, and 64 chat requests in flight.
 
-| Service | Measured usage |
-|---|---|
-| Parser | ~2.9 GB |
-| Embedder | ~17.1 GB |
-| Reranker | ~17.1 GB |
-| Chat LLM | ~47-52 GB |
-| **Total** | **~84-89 GB of ~121.69 GB** |
+| Service | GPU memory at rest | Peak with all four under load |
+|:--|--:|--:|
+| Parser | 3.4 GB | 4.2 GB |
+| Embedder | 17.1 GB | 23.5 GB |
+| Reranker | 17.1 GB | 21.7 GB |
+| Chat LLM | 34.9 GB | 35.7 GB |
+| **Sum of the four** | **72.5 GB** | **85.0 GB** |
+| **Box-wide, `/proc/meminfo`** | **94.2 of 121.7 GB** | **105.5 of 121.7 GB** |
 
-The chat LLM's own figure isn't a fixed point: `--gpu-memory-utilization` sizes the KV cache from
-whatever's *actually free* the moment vLLM profiles startup, not a fixed byte target, so it varies by a
-few GB run to run depending on exactly what else is resident at that instant. Treat the table as a
-ballpark, not an exact budget.
+GPU figures are `nvidia-smi`'s MiB / 1,000, as in [Benchmarking](benchmarking.md). The `/proc/meminfo` command
+above divides by 1,024 twice, so its "GB" is GiB, which is why the two totals are not directly comparable.
 
-The parser's defaults have changed since that measurement (memory fraction `0.04`, with its draft model
-on): it now holds ~3.4 GB at rest and ~4.1 GB under load, so allow about 0.5 GB more than the table.
-The embedder and reranker have moved to vLLM 0.34.0 since then and now hold ~17.3 GB each at rest.
+That leaves **about 27 GB free at rest and 16 GB under load**. No request failed. The embedder and reranker
+have reached higher peaks on their own (25.4 and 28.8 GB); if both happened here, about 8 GB would remain.
+That last figure is an estimate, not a measurement. Image inputs, the other profiles and runs longer than ten
+minutes were not load-tested.
 
-These are at-rest figures. Under heavy load the embedder grew to ~25 GB and the reranker to ~29 GB
-(each measured with large batches while the other services were idle), about 20 GB more than the table. Leave room for that if all
-services will be busy.
+**Which fraction to change.** `--gpu-memory-utilization` sizes vLLM's KV cache. The chat LLM has one, so its
+fraction decides how much it holds: `0.3` gives Qwen3.5-9B room for about 281,000 cached tokens, or 68
+requests of 4,096 tokens, and holds 12 GB less than `0.4`. The embedder and reranker have no KV cache, so
+their fraction does not limit what they use: with `0.1`, less than they hold at rest, both started and grew
+under load as far as they do at `0.3`. To make room, lower `VLLM_GPU_MEMORY_UTILIZATION`, send smaller
+batches, or stop a service.
 
 **Two things that `nvidia-smi --query-compute-apps` alone won't show you:**
 
-1. **Summing its rows undercounts the real total.** On a desktop box (running a GUI session, browser,
-   or other host processes alongside these containers) `/proc/meminfo`'s total can run well above the
-   sum of the four `nvidia-smi` rows — 10-15 GB higher isn't unusual. Trust the `/proc/meminfo` number
-   from step 2 for real headroom, not the GPU-process sum.
-2. **Watch swap, not just "used."** `free -g`'s `swap` column and `vmstat 1`'s `si`/`so` columns (swap
-   in/out, KB/s) tell you whether the box is actually under pressure. A shared/desktop host leaves much
-   less than the ~37 GB headroom measured above — tight enough, in one real run here, to push ~13 GB
-   into swap with active swap-in traffic, even though no single container failed to start.
+1. **Summing its rows undercounts the real total.** The engines also use ordinary host memory, and so does
+   everything else on the box: above, `/proc/meminfo` rose by 88 GiB from before the first start to all four
+   at rest, about 18 GiB more than the four GPU rows together. Trust the `/proc/meminfo` number for real
+   headroom.
+2. **Watch swap, not just "used."** `free -g`'s `swap` row and `vmstat 1`'s `si`/`so` columns (swap in/out,
+   KB/s) tell you whether the box is under pressure. In the run above, swap rose from 1.7 to 3.3 GB during the
+   chat LLM's start and the first minutes of load, then stayed there, with all four containers healthy. A
+   one-off step like that is different from swap that keeps growing: if it does, stop a service.
 
 If you swap in a bigger chat model (e.g. this project's NVFP4-quantized 27B default), redo this
 measurement — its footprint is a different shape (less raw weight, more room used by KV cache at a
@@ -175,11 +180,11 @@ don't need them again soon.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| A later container exits right after starting, logs mention KV cache / available memory | Launched out of order, or a model bigger than this tutorial's example pushed the cumulative total over the pool | Launch smallest/most memory-predictable first (step 1); lower that container's own `--gpu-memory-utilization` env var and retry |
-| `nvidia-smi --query-compute-apps` total is close to the full pool with nothing obviously wrong yet | Little headroom left for host OS / other local services on this box | Stop a service you're not actively using, or lower one or more `--gpu-memory-utilization` values |
+| A later container exits right after starting, logs mention KV cache / available memory | Launched out of order, or a model bigger than this tutorial's example pushed the cumulative total over the pool | Launch smallest/most memory-predictable first (step 1); lower `VLLM_GPU_MEMORY_UTILIZATION` and retry (step 2 says why not the embedder's or reranker's) |
+| `nvidia-smi --query-compute-apps` total is close to the full pool with nothing obviously wrong yet | Little headroom left for host OS / other local services on this box | Stop a service you're not actively using, or lower `VLLM_GPU_MEMORY_UTILIZATION` |
 | Everything starts, but the chat LLM is slower or drops `max_model_len` | Less KV-cache budget than when it runs alone, since the other three models already claimed part of the pool | Expected trade-off of running concurrently; raise `VLLM_GPU_MEMORY_UTILIZATION` if there's still headroom per step 2, or lower `VLLM_MAX_MODEL_LEN` |
 | One container fails to start with the others already running, but starts fine alone | Confirms a genuine budget conflict, not a config error | Stop everything (`bash docker/stop.sh`), relaunch in the order from step 1, re-measure after each one |
-| All four containers start fine, but `free -g`'s `swap` column is nonzero and `vmstat 1`'s `si`/`so` columns show ongoing traffic | Real headroom is smaller than the ~37 GB measured on a quiet box — common on a desktop/shared host with a GUI session or other local services also running (see step 2) | Close other apps, stop a service you're not using, or lower one or more `--gpu-memory-utilization` values; re-check `vmstat` after |
+| All four containers start fine, but swap in `free -g` keeps growing, or `vmstat 1`'s `si`/`so` columns show sustained traffic | Less memory is free than in step 2 — more is running on this host than in that measurement | Close other apps, stop a service you're not using, or lower `VLLM_GPU_MEMORY_UTILIZATION`; re-check `vmstat` after |
 | Chat LLM's response in step 3 is long and full of `<think>...</think>` reasoning text | Launched without the `--reasoning-parser qwen3 --default-chat-template-kwargs '{"enable_thinking":false}'` flags from step 1 | Relaunch with those flags (step 1); raising `max_tokens` instead just returns a longer version of the same reasoning |
 
 ## Next step

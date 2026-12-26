@@ -162,10 +162,55 @@ def test_listed_model_override_selects_its_profile() -> None:
 
 
 def test_unlisted_model_takes_no_profile_flags_or_revision() -> None:
-    server = resolve(CONFIG, "embed", "fast", env={"NEMOTRON_EMBED_MODEL": "org/other"})
-    assert server.revision is None and "--cudagraph-capture-sizes" not in server.flags
+    server = resolve(CONFIG, "embed", env={"NEMOTRON_EMBED_MODEL": "org/other"})
+    assert server.profile == "reference" and server.model == "org/other"
+    assert server.revision is None and server.flags == CONFIG.services["embed"].flags
+    assert not server.ignored
+
+
+def test_revision_override_applies_without_a_profile() -> None:
+    server = resolve(CONFIG, "embed", env={"NEMOTRON_EMBED_REVISION": "abc"})
+    assert server.revision == "abc" and not server.ignored
     env = {"NEMOTRON_EMBED_MODEL": "org/other", "NEMOTRON_EMBED_REVISION": "abc"}
     assert resolve(CONFIG, "embed", env=env).revision == "abc"
+
+
+# A listed model, an unlisted one and a revision: what a named profile must not take.
+MODEL_VARIABLES = [
+    ("MODEL", "nvidia/Nemotron-3.5-{}-8B-BF16"),
+    ("MODEL", "org/other"),
+    ("REVISION", "abc"),
+]
+
+
+@pytest.mark.parametrize("service", ["embed", "rerank"])
+@pytest.mark.parametrize(("key", "value"), MODEL_VARIABLES)
+def test_named_profile_decides_the_model_and_revision(service: str, key: str, value: str) -> None:
+    variable = f"NEMOTRON_{service.upper()}_{key}"
+    env = {variable: value.format(service.title())}
+    server = resolve(CONFIG, service, "quality", env=env)
+    profile = CONFIG.services[service].profiles["quality"]
+    assert (server.model, server.revision) == (profile.model, profile.revision)
+    assert server.flags == resolve(CONFIG, service, "quality").flags
+    assert server.container.endswith(f"{service}-quality") and server.ignored == (variable,)
+
+
+def test_named_profile_keeps_the_other_overrides() -> None:
+    env = {
+        "NEMOTRON_PARSE_MODEL": "org/other",
+        "NEMOTRON_PARSE_REVISION": "abc",
+        "NEMOTRON_PARSE_IMAGE": "vllm:test",
+        "NEMOTRON_PARSE_PORT": "9012",
+        "NEMOTRON_PARSE_GPU_MEMORY_UTILIZATION": "0.05",
+        "NEMOTRON_PARSE_MAX_MODEL_LEN": "4096",
+        "NEMOTRON_PARSE_DRAFT_TOKENS": "8",
+        "NEMOTRON_PARSE_EXTRA_ARGS": "--seed 1",
+    }
+    server = resolve(CONFIG, "parse", "reference", env=env)
+    assert (server.image, server.port, server.draft_tokens) == ("vllm:test", 9012, 8)
+    assert (server.gpu_memory_utilization, server.max_model_len) == ("0.05", "4096")
+    assert server.extra_args == ["--seed", "1"] and server.revision == PARSE_REVISION
+    assert server.ignored == ("NEMOTRON_PARSE_MODEL", "NEMOTRON_PARSE_REVISION")
 
 
 def test_environment_overrides() -> None:
@@ -367,6 +412,52 @@ def test_cli_dry_run_runs_nothing(docker: FakeDocker, capsys: pytest.CaptureFixt
     out = capsys.readouterr().out
     assert not docker.calls
     assert "parse has no profile 'fast'" in out and out.count("docker run -d") == 3
+
+
+@pytest.mark.parametrize(("key", "value"), MODEL_VARIABLES)
+def test_cli_names_each_ignored_variable(
+    docker: FakeDocker,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    value: str,
+) -> None:
+    monkeypatch.setenv(f"NEMOTRON_EMBED_{key}", value.format("Embed"))
+    argv = ["up", "embed", "--profile", "quality", "--dry-run"]
+    assert main(argv, make_launcher(docker)) == 0
+    out, err = capsys.readouterr()
+    assert f"NEMOTRON_EMBED_{key} is ignored: --profile quality was given" in err
+    assert "Embed-8B-NVFP4 --served-model-name" in out
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "model", "revision"),
+    [
+        ("MODEL", "nvidia/Nemotron-3.5-Parse", "nvidia/Nemotron-3.5-Parse", PARSE_REVISION),
+        ("MODEL", "org/other", "org/other", None),
+        ("REVISION", "abc", "nvidia/Nemotron-3.5-Parse", "abc"),
+    ],
+)
+def test_cli_up_all_keeps_variables_of_a_service_without_the_profile(
+    docker: FakeDocker,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    value: str,
+    model: str,
+    revision: str | None,
+) -> None:
+    monkeypatch.setenv(f"NEMOTRON_PARSE_{key}", value)
+    monkeypatch.setenv("NEMOTRON_PARSE_DRAFT_TOKENS", "0")
+    argv = ["up", "all", "--profile", "fast", "--dry-run"]
+    assert main(argv, make_launcher(docker)) == 0
+    out, err = capsys.readouterr()
+    parse = next(line.split() for line in out.splitlines() if "nemotron-parse " in line)
+    assert flag(parse, "--served-model-name") == model and "ignored" not in err
+    if revision:
+        assert flag(parse, "--revision") == revision
+    else:
+        assert "--revision" not in parse
 
 
 def test_cli_up_wait_status_down(docker: FakeDocker, capsys: pytest.CaptureFixture[str]) -> None:
