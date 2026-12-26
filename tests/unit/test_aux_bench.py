@@ -50,9 +50,10 @@ def test_parse_payload_uses_task_prompt_before_the_image() -> None:
     assert [part["type"] for part in content] == ["text", "image_url"]
     assert content[0]["text"] == fmt.PARSE_PROMPT
     assert payload["temperature"] == 0 and payload["top_k"] == 1
-    assert payload["repetition_penalty"] == 1.1
+    assert payload["repetition_penalty"] == 1.0
     assert payload["skip_special_tokens"] is False
     assert payload["max_tokens"] == 8744
+    assert fmt.parse_payload("m", "d", repetition_penalty=1.1)["repetition_penalty"] == 1.1
 
 
 def test_pair_renderer_uses_the_template_file(tmp_path: Path) -> None:
@@ -100,6 +101,8 @@ class FakeServer:
         path = request.url.path
         if path == "/version":
             return httpx.Response(200, json={"version": "0.0-test"})
+        if path == "/metrics":
+            return httpx.Response(200, text="")
         body = json.loads(request.content)
         self.requests.append((path, body))
         embed = noise if self.degraded else bag_of_words
@@ -395,6 +398,7 @@ def test_parse_compares_on_reference_images_and_degraded_scores_lower(
     )
     assert result["quality"]["mean_cer"] > result["equivalence"]["reference_metrics"]["mean_cer"]
     assert result["equivalence"]["mean_text_similarity"] < 0.2
+    assert len(result["equivalence"]["similarity_per_page"]) == 12
 
     changed = parse_config(max_tokens=10)
     result = ab.run_benchmark(
@@ -402,6 +406,47 @@ def test_parse_compares_on_reference_images_and_degraded_scores_lower(
     )
     assert result["equivalence"]["comparable"] is False
     assert "max_tokens" in result["equivalence"]["reason"]
+
+
+def test_penalty_is_part_of_comparability_and_old_references_count_as_1_1(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    reference = tmp_path / "ref.json"
+    server = FakeServer()
+    use_server(monkeypatch, server)
+
+    def run(cfg: ab.ParseConfig, **kwargs: Path) -> dict[str, Any]:
+        return ab.run_benchmark("parse", cfg, tmp_path, equivalence_only=True, **kwargs)
+
+    old_setting = parse_config(repetition_penalty=1.1)
+    run(old_setting, save_reference=reference)
+    saved = json.loads(reference.read_text())
+    assert saved.pop("repetition_penalty") == 1.1
+    reference.write_text(json.dumps(saved))  # as saved before the value was recorded
+
+    assert run(old_setting, compare_reference=reference)["equivalence"]["comparable"] is True
+    result = run(parse_config(), compare_reference=reference)
+    assert result["equivalence"]["comparable"] is False
+    assert "repetition_penalty" in result["equivalence"]["reason"]
+    assert server.requests[-1][1]["repetition_penalty"] == 1.0
+    assert result["quality"]["mean_words_missed"] is not None
+
+
+def test_draft_counters_and_acceptance() -> None:
+    text = (
+        "# TYPE vllm:spec_decode_num_draft_tokens_total counter\n"
+        'vllm:spec_decode_num_draft_tokens_total{engine="0"} 200.0\n'
+        'vllm:spec_decode_num_accepted_tokens_total{engine="0"} 150.0\n'
+        'vllm:spec_decode_num_accepted_tokens_per_pos_total{engine="0",position="0"} 9.0\n'
+    )
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, text=text)))
+    counters = identity.draft_counters(client, "http://fake/v1")
+    assert counters == {"drafted": 200.0, "accepted": 150.0}
+    report = identity.draft_acceptance({"drafted": 100.0, "accepted": 100.0}, counters)
+    assert report and report["acceptance_rate"] == 0.5
+    assert identity.draft_acceptance(counters, counters) is None
+    none = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+    assert identity.draft_counters(none, "http://fake/v1") is None
 
 
 # --------------------------------------------------------------------------------------------
@@ -416,6 +461,7 @@ def test_csv_keeps_older_rows_under_their_columns(tmp_path: Path) -> None:
         "service": "rerank",
         "started_at": "t",
         "model": "m",
+        "dataset_sha256": "abc",
         "grid": [
             {"items_per_s": 1.0, "latency_p95_s": 9.0},
             {"items_per_s": 3.0, "latency_p95_s": 2.0},
@@ -428,6 +474,7 @@ def test_csv_keeps_older_rows_under_their_columns(tmp_path: Path) -> None:
         old, new = list(csv.DictReader(fh))
     assert old["label"] == "old" and old["best_items_per_s"] == "24.5"
     assert new["best_items_per_s"] == "4.0" and new["latency_p95_s"] == "5.0"
+    assert new["dataset_sha256"] == "abc" and old["dataset_sha256"] == ""
 
 
 # --------------------------------------------------------------------------------------------
@@ -546,10 +593,13 @@ def test_cli_builds_configs() -> None:
     cfg = ab.config_from_args(args)
     assert isinstance(cfg, ab.EmbedConfig)
     assert cfg.base_url == "http://x/v1" and cfg.batch_sizes == [1, 2] and cfg.repeats == 3
-    args = ab.build_parser().parse_args(["parse", *common, "--parse-image", "i"])
+    args = ab.build_parser().parse_args(
+        ["parse", *common, "--parse-image", "i", "--repetition-penalty", "1.05"]
+    )
     parse = ab.config_from_args(args)
     assert isinstance(parse, ab.ParseConfig)
     assert parse.max_tokens == 8744 and parse.concurrencies == [1, 4, 8, 16, 32]
+    assert parse.repetition_penalty == 1.05
     assert isinstance(
         ab.config_from_args(ab.build_parser().parse_args(["rerank", *common])), ab.RerankConfig
     )

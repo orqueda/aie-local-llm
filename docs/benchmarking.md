@@ -202,8 +202,10 @@ with a manual prefix compares with `/v2/embed` and `input_type` (`input_type_che
 ### Results on DGX Spark
 
 Setup: one DGX Spark (GB10), BF16 8B embedder and reranker (vLLM 0.32.0, memory fraction 0.3) and the
-parser (vLLM 0.33.0, memory fraction 0.03), script-default flags, synthetic data, 3 repeats per cell, one
-service under load at a time (any others already running were idle; no chat LLM).
+parser (vLLM 0.33.0), synthetic data, 3 repeats per cell, one service under load at a time (any others
+already running were idle; no chat LLM). The `parse` rows below were measured at memory fraction 0.03,
+penalty 1.1 and without the draft model, the defaults at the time; see "Parser settings" for the current
+ones.
 
 | Service | Setting | Throughput | Latency p50 / p95 |
 |:--|:--|:--|:--|
@@ -239,21 +241,61 @@ Observations:
   escaped; without escaping, text containing them dropped as low as 0.37.
 
 Quality of the same checkpoints on the labelled data, and each compared with its own saved reference
-(`bench/results/references/`):
+(`bench/results/references/`). These figures are for the current data files, whose `dataset_sha256`
+starts `d4f0751c` (queries and passages) and `54ec3d19` (pages). Speed runs made before the data was
+made harder also carry quality scores, from the older and easier set; the `dataset_sha256` column of
+`aux_results.csv` tells them apart.
 
 | Service | Labelled set | Compared with itself |
 |:--|:--|:--|
 | `embed` | recall@1 0.90, recall@5 1.0, MRR 0.94, nDCG@10 0.95 | Spearman 1.0, top-5 overlap 1.0, cosine 1.0 |
 | `rerank` | recall@1 0.93, recall@5 1.0, MRR 0.97, nDCG@10 0.98 | Spearman 1.0, top-5 overlap 1.0 |
-| `parse` | character error rate 0.12 (worst page 0.66); 1.8% of words missed, 0.4% added | text similarity 1.0 |
+| `parse` (draft model, penalty 1.0) | character error rate 0.11 (worst page 0.66); 0.4% of words missed, 0.4% added | text similarity 1.0 |
 
-- Every query the embedder or reranker ranked wrongly at first place had a condition to apply (a child's
-  age, a group size, an electric car), and the model picked the passage that ignores it.
+- The embedder and reranker ranked five queries wrongly at first place, each time putting a near miss
+  from the same topic first. Most had a condition to apply (a child's age, a group size, an electric
+  car) that the chosen passage ignores.
 - The two worst `parse` pages by character error rate miss no words: the model wrote their tables after
   the body text. Read the error rate together with the word figures.
-- The real `parse` errors are on a two-column page, where two lines of the left column that nearly repeat
-  the right column are dropped, and on small print, where a few words and numbers are misread.
+- The real `parse` errors left are on small print, where a few words and numbers are misread.
 - A model can score slightly differently on another run, because scores depend on how the engine batches
   requests. For `rerank`, one comparison on an earlier data set gave a mean Spearman of 0.996.
+
+### Parser settings: repetition penalty, memory fraction and draft model
+
+`docker/nemotron-parse/run.sh` runs the parser with the draft model from its own repository (DFlash2,
+`dflash2/`, speculative decoding with 16 drafted tokens) at memory fraction 0.04, and requests use
+repetition penalty 1.0. `NEMOTRON_PARSE_DRAFT_TOKENS` changes the draft length (`0` turns it off) and
+`NEMOTRON_PARSE_GPU_MEMORY_UTILIZATION` the fraction. These are the measurements behind those choices.
+
+Measured on vLLM 0.33.0, each row on a freshly started server, 3 repeats per cell, 45-line pages of
+random words for throughput and the 12 labelled pages for quality. Cells are pages/s (p50 / p95 latency
+in seconds); memory is at rest and after the throughput grid.
+
+| Penalty | Memory fraction | Draft length | 1 in flight | 8 | 16 | 32 | GPU memory, GB | Words missed / added |
+|--:|--:|--:|:--|:--|:--|:--|:--|:--|
+| 1.1 | 0.03 | none | 0.52 (1.9 / 1.9) | 2.04 (3.9 / 5.1) | 2.45 (6.5 / 8.1) | 2.36 (12.3 / 20.9) | 2.8 / 3.4 | 1.8% / 0.4% |
+| 1.1 (repeat) | 0.03 | none | 0.52 (1.9 / 2.0) | 2.04 (3.9 / 4.7) | 2.43 (6.5 / 8.7) | 2.45 (12.4 / 18.7) | 3.0 / 3.5 | 1.8% / 0.4% |
+| 1.05 | 0.03 | none | 0.52 (1.9 / 2.0) | 2.04 (3.9 / 4.4) | 2.45 (6.5 / 8.5) | 2.56 (12.0 / 17.3) | 3.0 / 3.6 | 0.4% / 1.1% |
+| 1.0 | 0.03 | none | 0.52 (1.9 / 2.0) | 2.05 (3.9 / 5.0) | 2.45 (6.4 / 8.9) | 2.34 (12.5 / 20.6) | 2.8 / 3.4 | 0.4% / 0.4% |
+| 1.0 | 0.04 | none | 0.52 (1.9 / 1.9) | 2.06 (3.9 / 4.1) | 2.46 (6.4 / 8.8) | 2.65 (11.9 / 16.8) | 4.1 / 4.7 | 0.4% / 0.4% |
+| 1.0 | 0.05 | none | 0.52 (1.9 / 1.9) | 2.05 (3.9 / 4.1) | 2.47 (6.4 / 7.3) | 2.65 (11.9 / 17.1) | 5.3 / 5.9 | 0.4% / 0.4% |
+| 1.0 | 0.04 | 16 | 1.89 (0.5 / 0.6) | 3.70 (2.1 / 2.2) | 3.92 (4.0 / 5.9) | 3.72 (7.7 / 13.9) | 3.4 / 4.1 | 0.4% / 0.4% |
+| 1.0 | 0.04 | 24 | 1.91 (0.5 / 0.5) | 3.68 (2.2 / 2.8) | 3.77 (4.2 / 6.8) | 3.60 (7.9 / 14.1) | 3.4 / 4.0 | 0.4% / 0.4% |
+| 1.0 | 0.04 | 32 | 2.03 (0.5 / 0.5) | 3.66 (2.2 / 2.2) | 3.75 (4.2 / 5.9) | 3.81 (8.1 / 13.0) | 3.9 / 5.8 | 0.4% / 0.4% |
+
+- **Draft model:** on the labelled pages it produced the same text as the run without it (similarity 1.0
+  on every page, also at penalty 1.1), with no truncated pages. It drafts from text only (vLLM logs that it
+  does not use the image embeddings). Its speed-up was measured on random-word pages and may differ on
+  other documents. It does not start at memory fraction 0.03: vLLM reports 0.06 GiB of KV cache where
+  0.41 GiB is needed.
+- **Repetition penalty:** 1.1, the model card's value, dropped two lines on one
+  two-column page where the other column repeats them almost word for word. 1.05 kept them but wrote one
+  line twice; 1.0 reproduced the page exactly. No page was truncated at any value. The card recommends a
+  penalty to stop looping, which these pages may not provoke.
+- **Memory fraction:** it only changes throughput at 32 in flight, where 0.04 beats 0.03 and 0.05 adds
+  nothing.
+- **Restarts:** the same settings on a new server gave the same text and scores. Speed repeated within 1%
+  up to 16 in flight; at 32 it moved by about 4%, along with the KV cache size vLLM picked at startup.
 
 Raw results: [`bench/results/`](../bench/results/) and `bench/results/aux_results.csv`.

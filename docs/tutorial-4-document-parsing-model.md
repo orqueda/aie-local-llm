@@ -20,7 +20,7 @@ Set an HF token so the download is authenticated. Copy `.env.example` to `.env` 
 there (never export a token directly on the command line, where it would land in shell history):
 
 ```bash
-cp .env.example .env
+[ -f .env ] || cp .env.example .env   # keeps an existing .env
 # edit .env and set HF_TOKEN=hf_xxx  # https://huggingface.co/docs/hub/en/security-tokens
 ```
 
@@ -48,13 +48,18 @@ docker ps --filter name=aie-local-llm-nemotron-parse --format '{{.Names}} {{.Por
 
 If it doesn't come up, check the logs: `docker logs aie-local-llm-nemotron-parse`.
 
+The script also turns on speculative decoding with the small draft model that ships in the model's
+repository (`dflash2/`), which made parsing about 1.4 to 3.6 times faster here with the same text output.
+`NEMOTRON_PARSE_DRAFT_TOKENS` sets the number of tokens drafted per step (default 16, up to 32); set it to
+`0` to turn the draft off. On a first run the script downloads the model before starting the server,
+because vLLM loads the draft from a local folder.
+
 > **Memory note:** `--gpu-memory-utilization` is a fraction of this box's *entire* unified memory pool,
-> not of this model's own (small) size. The script's default (`0.03`) is deliberately much lower than
-> the chat-engine scripts' (`0.4`) or the embed/rerank scripts' (`0.3`) — a "normal" value like `0.15`
-> reserves a KV-cache budget that inflates this model's measured usage to ~18 GB, many times its actual
-> ~2.8 GB footprint. Check the real number with
-> `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv` rather than assuming the
-> fraction scales with model size.
+> not of this model's own (small) size. The script's default (`0.04`) is deliberately much lower than
+> the chat-engine scripts' (`0.4`) or the embed/rerank scripts' (`0.3`): a "normal" value like `0.15`
+> reserves a KV-cache budget that inflates this model's measured usage to ~18 GB. With the defaults it
+> measured ~3.4 GB at rest and ~4.1 GB under load. The draft model needs a fraction above `0.03`. Check
+> the real number with `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv`.
 
 ## 2. Parse a page image
 
@@ -94,7 +99,7 @@ payload = {
     }],
     "temperature": 0,
     "top_k": 1,
-    "repetition_penalty": 1.1,
+    "repetition_penalty": 1.0,
     "skip_special_tokens": False,
     "max_tokens": 8744,
 }
@@ -112,6 +117,9 @@ PY
 postprocessing helpers in the [model repository](https://huggingface.co/nvidia/Nemotron-3.5-Parse)
 (`postprocessing.py` and `nemotron_parse/`). Check `choices[0].finish_reason`: `"length"` means the
 page was cut off.
+
+The request uses `repetition_penalty: 1.0`. The model card suggests 1.1 to stop the model looping, but in
+our tests 1.1 also dropped lines that repeat on a page. If a page comes back looping or cut off, try 1.1.
 
 For text only, without boxes or classes, use this prompt instead:
 `</s><s><no_bbox><no_classes><output_plain><predict_text_in_pic>`.
@@ -134,10 +142,11 @@ uvx --from 'huggingface_hub[cli]' hf cache rm model/nvidia/Nemotron-3.5-Parse --
 |---|---|---|
 | `docker logs` shows a CUDA OOM during model load | Another engine/model container is still running and holding memory | `docker ps` / `bash docker/stop.sh`, then retry |
 | `/health` never returns 200 | Model still downloading/loading | `docker logs -f aie-local-llm-nemotron-parse` and wait |
-| Measured GPU memory is far above the ~2-4 GB expected | `--gpu-memory-utilization` set too high for this box's unified memory pool (see the note in step 1) | Lower `NEMOTRON_PARSE_GPU_MEMORY_UTILIZATION` and relaunch |
+| Measured GPU memory is far above the ~3-4 GB expected | `--gpu-memory-utilization` set too high for this box's unified memory pool (see the note in step 1) | Lower `NEMOTRON_PARSE_GPU_MEMORY_UTILIZATION` and relaunch |
 | Server fails to load with an architecture/trust error | Image predates this model, or `--trust-remote-code` was dropped from `NEMOTRON_PARSE_EXTRA_ARGS` overrides | Don't override away `--trust-remote-code`; pull a newer `vllm/vllm-openai` tag if needed |
 | `docker logs` shows "sending unauthenticated requests to the HF Hub" | `HF_TOKEN` isn't set in `.env` | Set it in `.env` (see step 0), then `bash docker/stop.sh` and relaunch |
-| `finish_reason` is `"length"` | The output did not fit, or it is looping | Send `max_tokens: 8744` and `repetition_penalty: 1.1` (step 2) |
+| `finish_reason` is `"length"` | The output did not fit, or it is looping | Send `max_tokens: 8744` (step 2); if it is looping, try `repetition_penalty: 1.1` |
+| The container exits and logs `KV cache is needed, which is larger than the available KV cache memory` | Memory fraction too low for the draft model | Keep `NEMOTRON_PARSE_GPU_MEMORY_UTILIZATION` at `0.04` or more, or set `NEMOTRON_PARSE_DRAFT_TOKENS=0` |
 | Response contains unrelated text, or doesn't match the page | A chat instruction was sent instead of the task prompt, the image came before the text, or sampling was on | Send the request exactly as in step 2 |
 
 ## Next step

@@ -15,6 +15,9 @@ EMBED_INPUT_TYPES = {"query": "query", "passage": "document"}
 
 PARSE_PROMPT = "</s><s><predict_bbox><predict_classes><output_markdown><predict_text_in_pic>"
 PARSE_MAX_TOKENS = 8744
+# The model card suggests 1.1 against looping, which can drop lines that repeat on a page; 1.0 does
+# not. vLLM applies the penalty to the output tokens.
+PARSE_REPETITION_PENALTY = 1.0
 
 _ZWNJ = "\u200c"
 
@@ -86,7 +89,11 @@ def load_pair_renderer(template_path: Path) -> Callable[[str, str], str]:
 
 
 def parse_payload(
-    model: str, data_url: str, max_tokens: int = PARSE_MAX_TOKENS, prompt: str = PARSE_PROMPT
+    model: str,
+    data_url: str,
+    max_tokens: int = PARSE_MAX_TOKENS,
+    prompt: str = PARSE_PROMPT,
+    repetition_penalty: float = PARSE_REPETITION_PENALTY,
 ) -> dict[str, Any]:
     """The parser takes a control-token task prompt, placed before the image."""
     return {
@@ -103,6 +110,6 @@ def parse_payload(
         "max_tokens": max_tokens,
         "temperature": 0,
         "top_k": 1,
-        "repetition_penalty": 1.1,
+        "repetition_penalty": repetition_penalty,
         "skip_special_tokens": False,
     }

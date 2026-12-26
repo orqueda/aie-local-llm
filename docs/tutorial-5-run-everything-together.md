@@ -93,6 +93,9 @@ whatever's *actually free* the moment vLLM profiles startup, not a fixed byte ta
 few GB run to run depending on exactly what else is resident at that instant. Treat the table as a
 ballpark, not an exact budget.
 
+The parser's defaults have changed since that measurement (memory fraction `0.04`, with its draft model
+on): it now holds ~3.4 GB at rest and ~4.1 GB under load, so allow about 0.5 GB more than the table.
+
 These are at-rest figures. Under heavy load the embedder grew to ~25 GB and the reranker to ~29 GB
 (each measured with large batches while the other services were idle), about 20 GB more than the table. Leave room for that if all
 services will be busy.

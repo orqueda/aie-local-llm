@@ -1,0 +1,232 @@
+{
+  "service": "parse",
+  "label": "parse-d4-p1.0-f0.04-n24",
+  "model": "nvidia/Nemotron-3.5-Parse",
+  "config": {
+    "base_url": "http://127.0.0.1:8012/v1",
+    "model": "nvidia/Nemotron-3.5-Parse",
+    "label": "parse-d4-p1.0-f0.04-n24",
+    "container": "aie-local-llm-nemotron-parse",
+    "seed": 1234,
+    "repeats": 3,
+    "timeout_s": 600.0,
+    "parse_image": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+    "n_pages": 16,
+    "concurrencies": [
+      1,
+      8,
+      16,
+      32
+    ],
+    "max_tokens": 8744,
+    "repetition_penalty": 1.0
+  },
+  "started_at": "2026-12-25T14:53:50-0800",
+  "identity": {
+    "container": "aie-local-llm-nemotron-parse",
+    "image": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+    "image_digest": "sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+    "server_flags": [
+      "nvidia/Nemotron-3.5-Parse",
+      "--trust-remote-code",
+      "--max-model-len",
+      "16384",
+      "--gpu-memory-utilization",
+      "0.04",
+      "--served-model-name",
+      "nvidia/Nemotron-3.5-Parse",
+      "--speculative-config",
+      "{\"method\":\"dflash\",\"model\":\"/hf-cache/hub/models--nvidia--Nemotron-3.5-Parse/snapshots/c06ae3d0360b0c7ad02dd2c8ca678eb8d379f423/dflash2\",\"num_speculative_tokens\":24}"
+    ],
+    "load_seconds": 142.4,
+    "vllm_version": "0.33.0",
+    "model_revision": {
+      "revision": "c06ae3d0360b0c7ad02dd2c8ca678eb8d379f423",
+      "source": "local cache refs/main"
+    }
+  },
+  "memory_before": {
+    "host_used_mib": 14762,
+    "host_available_mib": 109845,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.0,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.0
+    }
+  },
+  "gpu_memory_mib": 3404,
+  "unit": "pages",
+  "grid": [
+    {
+      "workers": 1,
+      "repeats": 3,
+      "valid_requests": 48,
+      "truncated": 0,
+      "items_per_s": 1.91,
+      "items_per_s_min": 1.89,
+      "items_per_s_max": 1.93,
+      "tokens_per_s": 3038.65,
+      "completion_tokens_per_s": 1163.71,
+      "latency_p50_s": 0.524,
+      "latency_p95_s": 0.547
+    },
+    {
+      "workers": 8,
+      "repeats": 3,
+      "valid_requests": 48,
+      "truncated": 0,
+      "items_per_s": 3.68,
+      "items_per_s_min": 3.58,
+      "items_per_s_max": 3.69,
+      "tokens_per_s": 5861.08,
+      "completion_tokens_per_s": 2223.11,
+      "latency_p50_s": 2.151,
+      "latency_p95_s": 2.823
+    },
+    {
+      "workers": 16,
+      "repeats": 3,
+      "valid_requests": 96,
+      "truncated": 0,
+      "items_per_s": 3.77,
+      "items_per_s_min": 3.72,
+      "items_per_s_max": 3.84,
+      "tokens_per_s": 6006.67,
+      "completion_tokens_per_s": 2293.89,
+      "latency_p50_s": 4.178,
+      "latency_p95_s": 6.799
+    },
+    {
+      "workers": 32,
+      "repeats": 3,
+      "valid_requests": 192,
+      "truncated": 0,
+      "items_per_s": 3.6,
+      "items_per_s_min": 3.56,
+      "items_per_s_max": 3.66,
+      "tokens_per_s": 5723.97,
+      "completion_tokens_per_s": 2190.7,
+      "latency_p50_s": 7.884,
+      "latency_p95_s": 14.135
+    }
+  ],
+  "truncated_pages": 0,
+  "speculative_decoding": {
+    "drafted_tokens": 550152.0,
+    "accepted_tokens": 211859.0,
+    "acceptance_rate": 0.3851
+  },
+  "memory_after": {
+    "host_used_mib": 19465,
+    "host_available_mib": 105142,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.0,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.0
+    }
+  },
+  "gpu_memory_mib_after": 4042,
+  "quality": {
+    "mean_cer": 0.1066,
+    "max_cer": 0.6642,
+    "mean_words_missed": 0.0041,
+    "mean_words_added": 0.0041,
+    "truncated_pages": 0
+  },
+  "dataset_sha256": "54ec3d19ea347298e791371cdc95b21b730fb9f679cc8c2d11ea27afc5e59e52",
+  "quality_per_page": {
+    "report-headings": {
+      "cer": 0.0,
+      "words_missed": 0.0,
+      "words_added": 0.0
+    },
+    "invoice-table": {
+      "cer": 0.0,
+      "words_missed": 0.0,
+      "words_added": 0.0
+    },
+    "newsletter-columns": {
+      "cer": 0.0,
+      "words_missed": 0.0,
+      "words_added": 0.0
+    },
+    "timetable-table": {
+      "cer": 0.0,
+      "words_missed": 0.0,
+      "words_added": 0.0
+    },
+    "policy-columns": {
+      "cer": 0.0,
+      "words_missed": 0.0,
+      "words_added": 0.0
+    },
+    "memo-numbers": {
+      "cer": 0.0,
+      "words_missed": 0.0,
+      "words_added": 0.0
+    },
+    "small-print-terms": {
+      "cer": 0.0089,
+      "words_missed": 0.0488,
+      "words_added": 0.0488
+    },
+    "serial-table": {
+      "cer": 0.0,
+      "words_missed": 0.0,
+      "words_added": 0.0
+    },
+    "faded-scan-letter": {
+      "cer": 0.0,
+      "words_missed": 0.0,
+      "words_added": 0.0
+    },
+    "three-columns": {
+      "cer": 0.0,
+      "words_missed": 0.0,
+      "words_added": 0.0
+    },
+    "skewed-receipt": {
+      "cer": 0.6642,
+      "words_missed": 0.0,
+      "words_added": 0.0
+    },
+    "dense-report": {
+      "cer": 0.6061,
+      "words_missed": 0.0,
+      "words_added": 0.0
+    }
+  },
+  "saved_reference": "/tmp/claude-1000/s/365284406487/scratchpad/d4/out-parse-d4-p1.0-f0.04-n24.json",
+  "equivalence": {
+    "reference_model": "nvidia/Nemotron-3.5-Parse",
+    "reference_identity": {
+      "container": "aie-local-llm-nemotron-parse",
+      "image": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+      "image_digest": "sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+      "server_flags": [
+        "nvidia/Nemotron-3.5-Parse",
+        "--trust-remote-code",
+        "--max-model-len",
+        "16384",
+        "--gpu-memory-utilization",
+        "0.03",
+        "--served-model-name",
+        "nvidia/Nemotron-3.5-Parse"
+      ],
+      "load_seconds": 117.8,
+      "vllm_version": "0.33.0",
+      "model_revision": {
+        "revision": "c06ae3d0360b0c7ad02dd2c8ca678eb8d379f423",
+        "source": "local cache refs/main"
+      }
+    },
+    "comparable": false,
+    "reason": "repetition_penalty differs from the reference run"
+  }
+}

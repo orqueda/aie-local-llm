@@ -19,7 +19,7 @@ Set an HF token so the download is authenticated. Copy `.env.example` to `.env` 
 there (never export a token directly on the command line, where it would land in shell history):
 
 ```bash
-cp .env.example .env
+[ -f .env ] || cp .env.example .env   # keeps an existing .env
 # edit .env and set HF_TOKEN=hf_xxx  # https://huggingface.co/docs/hub/en/security-tokens
 ```
 

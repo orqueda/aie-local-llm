@@ -104,6 +104,45 @@ def server_identity(
     return identity
 
 
+_DRAFT_COUNTERS = {
+    "drafted": "vllm:spec_decode_num_draft_tokens_total",
+    "accepted": "vllm:spec_decode_num_accepted_tokens_total",
+}
+
+
+def draft_counters(client: httpx.Client, base_url: str) -> dict[str, float] | None:
+    """Speculative-decoding token counters from ``/metrics``; ``None`` without a draft model."""
+    try:
+        response = client.get(f"{root_url(base_url)}/metrics", timeout=10)
+        response.raise_for_status()
+    except httpx.HTTPError:
+        return None
+    totals: dict[str, float] = {}
+    for line in response.text.splitlines():
+        for key, name in _DRAFT_COUNTERS.items():
+            if line.startswith((name + "{", name + " ")):
+                totals[key] = totals.get(key, 0.0) + float(line.rsplit(" ", 1)[1])
+    return totals if len(totals) == len(_DRAFT_COUNTERS) else None
+
+
+def draft_acceptance(
+    before: dict[str, float] | None, after: dict[str, float] | None
+) -> dict[str, float] | None:
+    """Tokens drafted and accepted between two readings of ``draft_counters``."""
+    if not after:
+        return None
+    base = before or {}
+    drafted = after["drafted"] - base.get("drafted", 0.0)
+    accepted = after["accepted"] - base.get("accepted", 0.0)
+    if drafted <= 0:
+        return None
+    return {
+        "drafted_tokens": drafted,
+        "accepted_tokens": accepted,
+        "acceptance_rate": round(accepted / drafted, 4),
+    }
+
+
 def gpu_memory_mib(container: str) -> int | None:
     """GPU memory held by the container's processes (``docker stats`` does not include it)."""
     try:

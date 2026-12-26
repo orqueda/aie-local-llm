@@ -564,13 +564,16 @@ class ParseConfig(ServiceConfig):
     n_pages: int = 16
     concurrencies: list[int] = field(default_factory=lambda: [1, 4, 8, 16, 32])
     max_tokens: int = fmt.PARSE_MAX_TOKENS
+    repetition_penalty: float = fmt.PARSE_REPETITION_PENALTY
 
 
 def parse_page(client: httpx.Client, cfg: ParseConfig, data_url: str) -> tuple[str, Sent]:
     body = _post(
         client,
         f"{cfg.base_url}/chat/completions",
-        fmt.parse_payload(cfg.model, data_url, cfg.max_tokens),
+        fmt.parse_payload(
+            cfg.model, data_url, cfg.max_tokens, repetition_penalty=cfg.repetition_penalty
+        ),
     )
     choice = body["choices"][0]
     sent = Sent(
@@ -633,6 +636,7 @@ def parse_quality(
         "dataset_sha256": quality.file_sha256(quality.PARSE_PAGES_PATH),
         "prompt": fmt.PARSE_PROMPT,
         "max_tokens": cfg.max_tokens,
+        "repetition_penalty": cfg.repetition_penalty,
         "pages": pages,
         "outputs": outputs,
     }
@@ -652,6 +656,7 @@ def compare_parse(reference: dict[str, Any], output: dict[str, Any]) -> dict[str
         "reference_metrics": reference["metrics"],
         "mean_text_similarity": round(statistics.mean(sims.values()), 4) if sims else None,
         "min_text_similarity": round(min(sims.values()), 4) if sims else None,
+        "similarity_per_page": {key: round(value, 4) for key, value in sims.items()},
         "pages_skipped_truncated": sorted(skipped),
     }
 
@@ -665,11 +670,14 @@ def load_reference(path: Path, service: str) -> dict[str, Any]:
     reference: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     if reference.get("service") != service:
         raise ValueError(f"{path} is a {reference.get('service')!r} reference, not {service!r}")
+    if service == "parse":
+        # References saved before the penalty was recorded were all made with 1.1.
+        reference.setdefault("repetition_penalty", 1.1)
     return reference
 
 
 def _mismatch(reference: dict[str, Any], output: dict[str, Any]) -> str | None:
-    for key in ("dataset_sha256", "prompt", "max_tokens"):
+    for key in ("dataset_sha256", "prompt", "max_tokens", "repetition_penalty"):
         if reference.get(key) != output.get(key):
             return f"{key} differs from the reference run"
     return None
@@ -691,6 +699,7 @@ AUX_CSV_FIELDS = [
     "gpu_memory_mib_after",
     "load_seconds",
     "truncated_pages",
+    "dataset_sha256",
     "quality",
     "equivalence",
     "host_used_mib",
@@ -722,6 +731,7 @@ def aux_csv_row(result: dict[str, Any]) -> dict[str, Any]:
         "gpu_memory_mib_after": result.get("gpu_memory_mib_after"),
         "load_seconds": info.get("load_seconds"),
         "truncated_pages": result.get("truncated_pages"),
+        "dataset_sha256": result.get("dataset_sha256"),
         "quality": json.dumps(result["quality"]) if result.get("quality") else None,
         "equivalence": json.dumps(result["equivalence"]) if result.get("equivalence") else None,
         "host_used_mib": mem.get("host_used_mib"),
@@ -776,6 +786,7 @@ def run_benchmark(
         "memory_before": memory_snapshot(None),
         "gpu_memory_mib": identity.gpu_memory_mib(cfg.container),
     }
+    draft_before = identity.draft_counters(client, cfg.base_url)
     if not equivalence_only:
         if isinstance(cfg, EmbedConfig):
             result.update(measure_embed(client, cfg))
@@ -783,6 +794,10 @@ def run_benchmark(
             result.update(measure_rerank(client, cfg))
         elif isinstance(cfg, ParseConfig):
             result.update(measure_parse(client, cfg))
+    if draft := identity.draft_acceptance(
+        draft_before, identity.draft_counters(client, cfg.base_url)
+    ):
+        result["speculative_decoding"] = draft
     result["memory_after"] = memory_snapshot(None)
     result["gpu_memory_mib_after"] = identity.gpu_memory_mib(cfg.container)
     write_json(result, out_dir)  # throughput is on disk before anything else can fail
@@ -888,6 +903,7 @@ def build_parser() -> argparse.ArgumentParser:
     parse.add_argument("--n-pages", type=int, default=16)
     parse.add_argument("--concurrencies", type=_parse_int_list, default=[1, 4, 8, 16, 32])
     parse.add_argument("--max-tokens", type=int, default=fmt.PARSE_MAX_TOKENS)
+    parse.add_argument("--repetition-penalty", type=float, default=fmt.PARSE_REPETITION_PENALTY)
     return parser
 
 
@@ -925,6 +941,7 @@ def config_from_args(args: argparse.Namespace) -> ServiceConfig:
         n_pages=args.n_pages,
         concurrencies=args.concurrencies,
         max_tokens=args.max_tokens,
+        repetition_penalty=args.repetition_penalty,
     )
 
 
