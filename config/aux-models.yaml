@@ -1,4 +1,5 @@
-# Models hosted next to the chat engine, each in its own container on its own loopback port.
+# Models started by app/aux_models, each in its own container on its own loopback port: three that run
+# next to the chat engine (embed, rerank, parse) and a large chat model that runs alone (chat).
 # Start one with:  uv run python -m app.aux_models up <service|all> [--profile NAME]
 #
 # A service's settings apply to all its profiles. A profile names a checkpoint, pins its revision and
@@ -7,6 +8,11 @@
 #
 # Memory and speed figures per profile: docs/benchmarking.md. Budget for the memory in use after
 # load, which is well above the figure at rest.
+#
+# An "exclusive" service runs alone: "up all" leaves it out, and it starts only if the host has at
+# least gpu_memory_utilization x total memory available. A profile may also set "env" (container
+# environment), "files" (downloaded once into cache_dir, which is /tmp/.cache in the container) and
+# "skip_files" (repository paths not to download; the server then runs offline).
 
 # Compile and kernel-tuning caches, kept between starts. null turns this off.
 cache_dir: ~/.cache/aie-local-llm
@@ -117,3 +123,36 @@ services:
         description: Document parser, BF16, with its draft model.
         model: nvidia/Nemotron-3.5-Parse
         revision: c06ae3d0360b0c7ad02dd2c8ca678eb8d379f423
+
+  chat:
+    kind: chat
+    # The name docker/vllm/run.sh uses too: one chat server at a time.
+    container: aie-local-llm-vllm
+    port: 8000
+    image: vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
+    max_model_len: 32768
+    gpu_memory_utilization: 0.7
+    exclusive: true
+    # Overrides are CHAT_MODEL, CHAT_PORT and so on.
+    env_prefix: CHAT_
+    profile: gpt-oss-120b
+    profiles:
+      gpt-oss-120b:
+        description: gpt-oss-120b, mixture of experts with MXFP4 weights (about 61 GiB).
+        model: openai/gpt-oss-120b
+        revision: b5c939de8f754692c1647ca79fbf85e8c1e70f8a
+        flags:
+          # The weights that are not MXFP4 are bfloat16.
+          --dtype: bfloat16
+          --reasoning-parser: openai_gptoss
+          --tool-call-parser: openai
+          --enable-auto-tool-choice: true
+        env:
+          TIKTOKEN_ENCODINGS_BASE: /tmp/.cache/tiktoken
+        # Two more copies of the same weights. vLLM's own download would fetch original/ too.
+        skip_files: ["original/*", "metal/*"]
+        files:
+          # The vocabulary of the model's chat format; without it the server fetches it at each start.
+          - path: tiktoken/o200k_base.tiktoken
+            url: https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken
+            sha256: 446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d

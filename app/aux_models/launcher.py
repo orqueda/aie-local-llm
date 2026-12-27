@@ -1,4 +1,4 @@
-"""Start, watch and stop the auxiliary model containers.
+"""Start, watch and stop the hosted model containers.
 
 Every container started here carries the label ``aie-local-llm.aux``; ``down`` stops only those.
 Ports are published on 127.0.0.1 only, and ``HF_TOKEN`` is passed by name.
@@ -7,6 +7,8 @@ Ports are published on 127.0.0.1 only, and ``HF_TOKEN`` is passed by name.
 from __future__ import annotations
 
 import getpass
+import hashlib
+import json
 import os
 import socket
 import subprocess
@@ -37,7 +39,7 @@ with open(sys.argv[3], "w") as f:
 """
 _DOWNLOAD_SCRIPT = (
     "import sys; from huggingface_hub import snapshot_download as get; "
-    "get(sys.argv[1], revision=sys.argv[2] or None)"
+    "get(sys.argv[1], revision=sys.argv[2] or None, ignore_patterns=sys.argv[3:] or None)"
 )
 
 
@@ -51,6 +53,19 @@ Run = Callable[..., "subprocess.CompletedProcess[str]"]
 def run_command(args: Sequence[str], *, show: bool = False) -> subprocess.CompletedProcess[str]:
     """Run a command; ``show`` lets its output through (downloads and pulls take a while)."""
     return subprocess.run(list(args), capture_output=not show, text=True, check=False)
+
+
+def memory_gib() -> tuple[float, float]:
+    """Available and total host memory, which the GPU shares on unified-memory machines."""
+    fields = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+    available, total = (int(fields[k].split()[0]) / 2**20 for k in ("MemAvailable", "MemTotal"))
+    return available, total
+
+
+def fetch(url: str) -> bytes:
+    response = httpx.get(url, timeout=120, follow_redirects=True)
+    response.raise_for_status()
+    return response.content
 
 
 def port_in_use(port: int) -> bool:
@@ -80,6 +95,8 @@ class Launcher:
         in_use: Callable[[int], bool] = port_in_use,
         ready: Callable[..., float] = wait_ready,
         echo: Callable[[str], None] = print,
+        memory: Callable[[], tuple[float, float]] = memory_gib,
+        download: Callable[[str], bytes] = fetch,
     ) -> None:
         self.home = home or Path.home()
         self.cache_dir = self._expand(cache_dir) if cache_dir else None
@@ -89,6 +106,8 @@ class Launcher:
         self._in_use = in_use
         self._ready = ready
         self.echo = echo
+        self._memory = memory
+        self._fetch = download
 
     def _expand(self, path: str) -> Path:
         return self.home / path[2:] if path.startswith("~/") else Path(path).resolve()
@@ -181,6 +200,8 @@ class Launcher:
             f"127.0.0.1:{server.port}:8000",
             "-e",
             f"USER={getpass.getuser()}",
+            *[arg for key, value in server.env.items() for arg in ("-e", f"{key}={value}")],
+            *(["-e", "HF_HUB_OFFLINE=1"] if server.skip_files else []),
             *self._as_user(),
             *mounts,
             server.image,
@@ -252,6 +273,91 @@ class Launcher:
                 f"{server.model} has no draft model; set NEMOTRON_PARSE_DRAFT_TOKENS=0"
             )
 
+    def _model_cached(self, server: Server) -> bool:
+        """Whether every weight file and the tokenizer of this revision are in the cache."""
+        revision = self._cached_revision(server)
+        if not revision:
+            return False
+        repo = f"models--{server.model.replace('/', '--')}"
+        snapshot = self.hf_cache / "hub" / repo / "snapshots" / revision
+        index = snapshot / "model.safetensors.index.json"
+        weights = (
+            set(json.loads(index.read_text())["weight_map"].values())
+            if index.is_file()
+            else {"model.safetensors"}
+        )
+        needed = weights | {"config.json", "tokenizer.json", "tokenizer_config.json"}
+        return all((snapshot / name).is_file() for name in needed)
+
+    def _prepare_model(self, server: Server) -> None:
+        """A server started offline needs the model in the cache first."""
+        if not server.skip_files or self._model_cached(server):
+            return
+        skipped = ", ".join(server.skip_files)
+        self.echo(f"Downloading {server.model}, without {skipped}...")
+        self._docker(
+            "run",
+            "--rm",
+            *self._as_user(),
+            "--entrypoint",
+            "python3",
+            server.image,
+            "-c",
+            _DOWNLOAD_SCRIPT,
+            server.model,
+            server.revision or "",
+            *server.skip_files,
+            show=True,
+        )
+        if not self._model_cached(server):
+            raise LauncherError(
+                f"{server.model} is still incomplete in the cache after downloading"
+            )
+
+    def _prepare_files(self, server: Server) -> None:
+        for wanted in server.files:
+            if not self.cache_dir:
+                raise LauncherError(f"{server.service} needs a cache_dir for {wanted.path}")
+            target = self.cache_dir / wanted.path
+            if (
+                target.is_file()
+                and hashlib.sha256(target.read_bytes()).hexdigest() == wanted.sha256
+            ):
+                continue
+            self.echo(f"Downloading {wanted.url}...")
+            try:
+                data = self._fetch(wanted.url)
+            except httpx.HTTPError as exc:
+                raise LauncherError(f"could not download {wanted.url}: {exc}") from exc
+            if hashlib.sha256(data).hexdigest() != wanted.sha256:
+                raise LauncherError(f"{wanted.url} does not match its recorded checksum")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            partial = target.with_name(target.name + ".partial")
+            partial.write_bytes(data)
+            partial.replace(target)
+
+    def _check_memory(self, server: Server) -> None:
+        """Refuse a service that runs alone while something else holds the memory it needs."""
+        available, total = self._memory()
+        needed = float(server.gpu_memory_utilization) * total
+        if available >= needed:
+            return
+        running = self._docker("ps", "--filter", "name=aie-local-llm", "--format", "{{.Names}}")
+        holders = []
+        for name in running.split():
+            memory = gpu_memory_mib(name)
+            holders.append(f"{name} ({memory} MiB)" if memory else name)
+        advice = (
+            f"Stop these first (bash docker/stop.sh): {', '.join(holders)}"
+            if holders
+            else "No container of this project is running; see nvidia-smi and free -g."
+        )
+        raise LauncherError(
+            f"{server.service} runs alone and needs {needed:.0f} GiB free "
+            f"({server.gpu_memory_utilization} of {total:.0f} GiB); "
+            f"{available:.0f} GiB are available.\n{advice}"
+        )
+
     # ------------------------------------------------------------------------------------------
     # up, wait, down, status
     # ------------------------------------------------------------------------------------------
@@ -261,11 +367,15 @@ class Launcher:
 
     def up(self, server: Server) -> None:
         if self._exists(server.container):
-            raise LauncherError(f"{server.container} already exists; stop it first (down)")
+            raise LauncherError(
+                f"{server.container} already exists; stop it first (down, or bash docker/stop.sh)"
+            )
         if self._in_use(server.port):
             raise LauncherError(
                 f"port {server.port} is in use; stop what holds it (status) or pass --port"
             )
+        if server.exclusive:
+            self._check_memory(server)
         self.echo(f"{server.service} [{server.profile}]: {server.description}")
         self.hf_cache.mkdir(parents=True, exist_ok=True)
         if self.cache_dir:
@@ -275,6 +385,8 @@ class Launcher:
             self._prepare_template(server)
         if server.draft_tokens:
             self._prepare_draft(server)
+        self._prepare_files(server)
+        self._prepare_model(server)
         self._docker(*self.command(server))
 
         published = self._docker("port", server.container).split()
@@ -347,7 +459,7 @@ class Launcher:
     def status(self) -> list[str]:
         running = self.containers()
         if not running:
-            return ["No auxiliary model containers are running."]
+            return ["No auxiliary or exclusive model containers are running."]
         rows = [("container", "profile", "model", "address", "state", "GPU memory")]
         for c in running:
             address = c.ports.split("->")[0] or "-"

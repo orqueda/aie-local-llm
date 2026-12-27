@@ -224,6 +224,15 @@ Each has its own tutorial with a worked request/response:
 [parser](docs/tutorial-4-document-parsing-model.md). The embedder and reranker also come as smaller and
 4-bit checkpoints, compared in [Benchmarking](docs/benchmarking.md#smaller-and-quantized-checkpoints).
 
+The same launcher starts a large chat model, `openai/gpt-oss-120b`, that runs alone: stop the other
+services first. `up all` leaves it out. See [A large chat model that runs alone](docs/large-chat-model.md).
+
+```bash
+bash docker/stop.sh                          # stop the other services
+uv run python -m app.aux_models up chat      # first start downloads 65 GB
+uv run python -m app.aux_models down chat
+```
+
 Watch `--gpu-memory-utilization` when serving a small model this way: it's a fraction of this machine's
 *entire* unified memory pool, not of the model's own footprint, so a value that's reasonable for a
 large model can reserve a KV-cache budget many times a small model's own weight size. Tune it down

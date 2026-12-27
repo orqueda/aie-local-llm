@@ -1,0 +1,32 @@
+{
+  "statements": [
+    {"passage": "The greenhouse fans start when the air reaches 28 degrees and stop at 24 degrees.", "statement": "The fans start at 28 degrees.", "verdict": "supported"},
+    {"passage": "Ferry tickets bought online cost 9 euros. Tickets bought on board cost 12 euros.", "statement": "A ticket bought on board costs 9 euros.", "verdict": "contradicted"},
+    {"passage": "The library lends laptops for three weeks to registered members.", "statement": "Laptops can be renewed once by phone.", "verdict": "not_stated"},
+    {"passage": "Batch 14 was baked on Tuesday morning and passed the moisture test that afternoon.", "statement": "Batch 14 passed the moisture test.", "verdict": "supported"},
+    {"passage": "The north gate is locked from 10 pm to 6 am every day of the week.", "statement": "The north gate stays open all night on Sundays.", "verdict": "contradicted"},
+    {"passage": "The new pump moves 400 litres a minute and was installed in April.", "statement": "The new pump was made in Denmark.", "verdict": "not_stated"},
+    {"passage": "All three lifts were inspected in June. Lift B needed a new door sensor.", "statement": "Lift B needed a new door sensor.", "verdict": "supported"},
+    {"passage": "The course runs for eight evenings and has room for twenty students.", "statement": "The course has room for thirty students.", "verdict": "contradicted"},
+    {"passage": "Visitors sign in at the front desk and receive a green badge.", "statement": "Green badges expire after one hour.", "verdict": "not_stated"},
+    {"passage": "The warehouse ships orders placed before noon on the same day; later orders leave the next working day.", "statement": "An order placed at 11 am ships the same day.", "verdict": "supported"},
+    {"passage": "The trail is 7 km long and climbs 300 metres. Dogs must be kept on a lead.", "statement": "Dogs may run free on the trail.", "verdict": "contradicted"},
+    {"passage": "The café roasts its own coffee on Fridays.", "statement": "The café's beans come from two farms.", "verdict": "not_stated"}
+  ],
+  "reasoning": [
+    {"question": "A tank holds 900 litres. One pipe fills it at 25 litres a minute while a drain empties it at 10 litres a minute. Starting empty, after how many minutes is it full? Answer with the number.", "answer": "60"},
+    {"question": "Ana, Ben and Cleo finish a race. Ben finished after Ana. Cleo finished before Ana. Who finished last? Answer with the name.", "answer": "Ben"},
+    {"question": "A shop sells pens at 3 for 2 euros and notebooks at 4 euros each. How many euros do 12 pens and 5 notebooks cost? Answer with the number.", "answer": "28"},
+    {"question": "Today is Wednesday. What day of the week is it 100 days from today? Answer with the day.", "answer": "Friday"}
+  ],
+  "known": [
+    {"question": "What is 17 multiplied by 6? Reply with the number only.", "answer": "102"},
+    {"question": "What is the capital of Japan? Reply with the city only.", "answer": "Tokyo"},
+    {"question": "Which planet is closest to the Sun? Reply with its name only.", "answer": "Mercury"},
+    {"question": "Spell the word 'river' backwards. Reply with the letters only.", "answer": "revir"},
+    {"question": "What is the chemical symbol for gold? Reply with the symbol only.", "answer": "Au"},
+    {"question": "How many sides does a hexagon have? Reply with the digit only.", "answer": "6"},
+    {"question": "What is 144 divided by 12? Reply with the number only.", "answer": "12"},
+    {"question": "Which month follows August? Reply with the month only.", "answer": "September"}
+  ]
+}

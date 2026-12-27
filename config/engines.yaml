@@ -16,6 +16,12 @@ engines:
     model: Qwen/Qwen2.5-3B-Instruct
     enabled: false
 
+  # Large model, runs alone: uv run python -m app.aux_models up chat
+  - name: vllm
+    base_url: http://127.0.0.1:8000/v1
+    model: openai/gpt-oss-120b
+    enabled: false
+
   - name: vllm_lmcache
     base_url: http://127.0.0.1:8001/v1
     model: Qwen/Qwen2.5-3B-Instruct

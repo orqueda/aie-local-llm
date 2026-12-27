@@ -401,3 +401,43 @@ in seconds); memory is at rest and after the throughput grid.
   GPU memory. The script stays on 0.33.0.
 
 Raw results: [`bench/results/`](../bench/results/) and `bench/results/aux_results.csv`.
+
+## gpt-oss-120b, running alone (December 2026)
+
+Setup: one DGX Spark, vLLM 0.32.0 with the `chat` service of `config/aux-models.yaml` (memory fraction
+0.7, context 32,768, default attention backend), no other model server running. See
+[A large chat model that runs alone](large-chat-model.md).
+
+| Measure | Value |
+|:--|:--|
+| Cold load until ready (files evicted from the page cache) | 537 s |
+| Restart until ready | 470 s |
+| GPU memory | 85,580 MiB at start, 87,706 MiB under load |
+| KV cache | 15.3 GiB, 394K tokens |
+| Host memory still available | about 28 GiB (lowest sample 24.7 GiB) |
+| Swap in use after loading | about 6 GiB, flat while serving |
+| Generation rate, one request (server log) | 34.8 tokens/s |
+
+Speed with synthetic log prompts of the given length, every prompt different, 512 output tokens per
+request (reasoning included), temperature 0 and the default reasoning effort. Rates are medians of 3 repeats; no
+request failed.
+
+| Prompt tokens | In flight | Output tokens/s, all requests | Prompt tokens/s | Latency p50 / p95 |
+|--:|--:|--:|--:|--:|
+| 960 | 1 | 34 | 64 | 15.0 / 15.0 s |
+| 960 | 8 | 116 | 218 | 35 / 36 s |
+| 960 | 24 | 191 | 360 | 64 / 68 s |
+| 7,840 | 1 | 29 | 453 | 17.4 / 17.4 s |
+| 7,840 | 8 | 76 | 1,187 | 53 / 65 s |
+| 7,840 | 24 | 105 | 1,635 | 111 / 154 s |
+
+- The rates divide tokens by the whole wall time of a batch, so the output and prompt columns are not
+  separate decode and prefill speeds.
+- At 7,840 tokens and 24 in flight the three repeats ran one at a time, each with its own prompts; the
+  latencies are the median of the three runs' percentiles.
+- `--attention-backend TRITON_ATTN` generated at the same rate for one request (34.8-34.9 tokens/s) and
+  used more GPU memory (89,012 MiB at start), so the service does not set it.
+- The load times assume the weights are already downloaded.
+
+Raw results: `bench/results/gpt-oss-120b-*.json`.
+

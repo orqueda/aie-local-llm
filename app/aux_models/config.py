@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -21,11 +21,31 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class CacheFile(_Strict):
+    """A file the server needs, downloaded once into ``cache_dir`` and checked."""
+
+    path: str
+    url: str = Field(pattern="^https://")
+    sha256: str = Field(pattern="^[0-9a-f]{64}$")
+
+    @field_validator("path")
+    @classmethod
+    def _inside_cache(cls, path: str) -> str:
+        if path.startswith("/") or ".." in path.split("/"):
+            raise ValueError(f"path must stay inside the cache directory: {path}")
+        return path
+
+
 class Profile(_Strict):
     description: str
     model: str
     revision: str | None = None
     flags: dict[str, FlagValue] = Field(default_factory=dict)
+    env: dict[str, str] = Field(default_factory=dict)
+    files: list[CacheFile] = Field(default_factory=list)
+    skip_files: list[str] = Field(default_factory=list)
+    """Repository paths not to download. The launcher then fetches the rest itself and starts the
+    server offline, so the server cannot fetch them either."""
 
 
 class Service(_Strict):
@@ -40,6 +60,10 @@ class Service(_Strict):
     chat_template: bool = False
     flags: dict[str, FlagValue] = Field(default_factory=dict)
     text_only_flags: dict[str, FlagValue] | None = None
+    exclusive: bool = False
+    """Runs alone: left out of ``up all``, and started only with enough memory free."""
+    env_prefix: str | None = None
+    """Prefix of the override variables; ``NEMOTRON_<SERVICE>_`` if unset."""
     profile: str
     profiles: dict[str, Profile]
 
@@ -87,6 +111,10 @@ class Server:
     extra_args: list[str]
     ignored: tuple[str, ...] = ()
     """Variables that were set but lost to a named profile."""
+    exclusive: bool = False
+    env: dict[str, str] = field(default_factory=dict)
+    files: tuple[CacheFile, ...] = ()
+    skip_files: tuple[str, ...] = ()
 
 
 def env_prefix(service: str) -> str:
@@ -104,6 +132,7 @@ def resolve(
 ) -> Server:
     """One service's server settings.
 
+    The variables below start with the service's ``env_prefix`` where it has one (``CHAT_``).
     ``NEMOTRON_<SERVICE>_{IMAGE,PORT,MAX_MODEL_LEN,GPU_MEMORY_UTILIZATION,EXTRA_ARGS}`` and
     ``NEMOTRON_PARSE_DRAFT_TOKENS`` override the file, with or without a named ``profile``. The
     ``port`` argument overrides ``_PORT``. The model and its revision are decided as follows.
@@ -119,13 +148,12 @@ def resolve(
         raise ValueError(f"no service {service!r}; known: {', '.join(config.services)}")
     spec = config.services[service]
     values = env or {}
+    prefix = spec.env_prefix or env_prefix(service)
 
     def get(name: str) -> str | None:
-        return values.get(env_prefix(service) + name) or None
+        return values.get(prefix + name) or None
 
-    ignored = tuple(
-        env_prefix(service) + key for key in ("MODEL", "REVISION") if profile and get(key)
-    )
+    ignored = tuple(prefix + key for key in ("MODEL", "REVISION") if profile and get(key))
     model = None if profile else get("MODEL")
     revision = None if profile else get("REVISION")
     listed = next((n for n, p in spec.profiles.items() if p.model == model), None)
@@ -148,9 +176,7 @@ def resolve(
     if spec.draft_tokens or service == "parse":
         draft = get("DRAFT_TOKENS") or draft
         if not (draft.isdecimal() and int(draft) <= 32):
-            raise ValueError(
-                f"{env_prefix(service)}DRAFT_TOKENS must be a number from 0 to 32, got {draft!r}"
-            )
+            raise ValueError(f"{prefix}DRAFT_TOKENS must be a number from 0 to 32, got {draft!r}")
 
     return Server(
         service=service,
@@ -170,6 +196,10 @@ def resolve(
         # Split on whitespace only, so that JSON values keep their quotes.
         extra_args=(get("EXTRA_ARGS") or "").split(),
         ignored=ignored,
+        exclusive=spec.exclusive,
+        env=chosen.env if own else {},
+        files=tuple(chosen.files) if own else (),
+        skip_files=tuple(chosen.skip_files) if own else (),
     )
 
 

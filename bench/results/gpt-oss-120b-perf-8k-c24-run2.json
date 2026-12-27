@@ -1,0 +1,97 @@
+{
+  "label": "gpt-oss-120b-perf-8k-c24-run2",
+  "mode": "perf",
+  "model": "openai/gpt-oss-120b",
+  "config": {
+    "base_url": "http://127.0.0.1:8000/v1",
+    "model": "openai/gpt-oss-120b",
+    "label": "gpt-oss-120b-perf-8k-c24-run2",
+    "container": "aie-local-llm-vllm",
+    "concurrencies": [
+      24
+    ],
+    "prompt_tokens": [
+      8000
+    ],
+    "max_tokens": 512,
+    "check_max_tokens": 4096,
+    "repeats": 1,
+    "first_seed": 2000,
+    "timeout_s": 900.0
+  },
+  "started_at": "2026-12-27T01:19:56-0800",
+  "identity": {
+    "container": "aie-local-llm-vllm",
+    "image": "vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34",
+    "image_digest": "sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34",
+    "server_flags": [
+      "openai/gpt-oss-120b",
+      "--served-model-name",
+      "openai/gpt-oss-120b",
+      "--max-model-len",
+      "32768",
+      "--gpu-memory-utilization",
+      "0.7",
+      "--revision",
+      "b5c939de8f754692c1647ca79fbf85e8c1e70f8a",
+      "--tokenizer-revision",
+      "b5c939de8f754692c1647ca79fbf85e8c1e70f8a",
+      "--dtype",
+      "bfloat16",
+      "--reasoning-parser",
+      "openai_gptoss",
+      "--tool-call-parser",
+      "openai",
+      "--enable-auto-tool-choice"
+    ],
+    "load_seconds": 468.4,
+    "vllm_version": "0.32.0",
+    "model_revision": {
+      "revision": "b5c939de8f754692c1647ca79fbf85e8c1e70f8a",
+      "source": "--revision"
+    }
+  },
+  "memory_before": {
+    "host_used_mib": 96165,
+    "host_available_mib": 28442,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.0,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.0
+    }
+  },
+  "gpu_memory_mib": 87706,
+  "grid": [
+    {
+      "prompt_tokens": 8000,
+      "in_flight": 24,
+      "requests": 48,
+      "repeats": 1,
+      "valid_requests": 48,
+      "truncated": 0,
+      "items_per_s": 0.21,
+      "items_per_s_min": 0.21,
+      "items_per_s_max": 0.21,
+      "tokens_per_s": 1618.49,
+      "completion_tokens_per_s": 105.56,
+      "latency_p50_s": 112.372,
+      "latency_p95_s": 153.599
+    }
+  ],
+  "memory_after": {
+    "host_used_mib": 96177,
+    "host_available_mib": 28430,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.0,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.0
+    }
+  },
+  "gpu_memory_mib_after": 87706
+}

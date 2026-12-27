@@ -1,6 +1,6 @@
-"""Command line for the auxiliary model containers.
+"""Command line for the hosted model containers.
 
-uv run python -m app.aux_models up <embed|rerank|parse|all> [--profile NAME]
+uv run python -m app.aux_models up <embed|rerank|parse|chat|all> [--profile NAME]
 uv run python -m app.aux_models status | wait | down | profiles
 """
 
@@ -21,12 +21,16 @@ from app.core.config import REPO_ROOT
 
 def build_parser(services: Sequence[str]) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="app.aux_models", description="Start and stop the auxiliary hosted models."
+        prog="app.aux_models", description="Start and stop the hosted models."
     )
     sub = parser.add_subparsers(dest="command", required=True)
     target = [*services, "all"]
 
-    up = sub.add_parser("up", help="start a service and wait until it answers")
+    up = sub.add_parser(
+        "up",
+        help="start a service and wait until it answers",
+        description="'all' leaves out services that run alone.",
+    )
     up.add_argument("service", choices=target)
     up.add_argument("--profile", help="a profile from config/aux-models.yaml")
     up.add_argument("--port", type=int, help="another port, to run two profiles side by side")
@@ -70,10 +74,11 @@ def _resolve(config: AuxConfig, args: argparse.Namespace) -> list[Server]:
         ]
     if args.port:
         raise ValueError("--port needs a single service")
-    if args.profile and not any(args.profile in s.profiles for s in config.services.values()):
-        raise ValueError(f"no service has a profile {args.profile!r}")
+    shared = {name: spec for name, spec in config.services.items() if not spec.exclusive}
+    if args.profile and not any(args.profile in s.profiles for s in shared.values()):
+        raise ValueError(f"no service that 'all' starts has a profile {args.profile!r}")
     servers = []
-    for name, spec in config.services.items():
+    for name, spec in shared.items():
         profile = args.profile if args.profile in spec.profiles else None
         if args.profile and not profile:
             print(f"{name} has no profile {args.profile!r}; using {spec.profile!r}")
@@ -87,7 +92,7 @@ def run(args: argparse.Namespace, config: AuxConfig, launcher: Launcher) -> None
         for name, spec in config.services.items():
             for profile, settings in spec.profiles.items():
                 default = " (default)" if profile == spec.profile else ""
-                print(f"{name:7} {profile:10} {settings.description}{default}")
+                print(f"{name:7} {profile:13} {settings.description}{default}")
     elif args.command == "status":
         print("\n".join(launcher.status()))
     elif args.command == "up":

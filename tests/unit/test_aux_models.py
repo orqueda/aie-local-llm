@@ -1,5 +1,7 @@
 """The auxiliary model launcher, run against a stand-in ``docker``: no GPU, container or network."""
 
+import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -11,7 +13,7 @@ from typing import Any
 import pytest
 
 from app.aux_models.__main__ import main
-from app.aux_models.config import AuxConfig, flag_args, load_config, resolve
+from app.aux_models.config import AuxConfig, CacheFile, Server, flag_args, load_config, resolve
 from app.aux_models.launcher import LABEL, MODEL_LABEL, PROFILE_LABEL, Launcher, LauncherError
 
 REPO = Path(__file__).parents[2]
@@ -31,6 +33,7 @@ class FakeDocker:
         self.images_present = True
         self.publish = "127.0.0.1"
         self.has_draft = True
+        self.has_model = True
         self.exit_on_logs = False
         self.log = "INFO starting\n"
 
@@ -41,7 +44,10 @@ class FakeDocker:
         call = list(args[1:])
         self.calls.append(call)
         code, out = 0, ""
-        if call[:2] == ["image", "inspect"]:
+        if call[0] == "ps" and call[-1] == "{{.Names}}":
+            wanted = call[call.index("--filter") + 1].removeprefix("name=")
+            out = "".join(f"{name}\n" for name in self.containers if wanted in name)
+        elif call[:2] == ["image", "inspect"]:
             code = 0 if self.images_present else 1
         elif call[0] == "ps" and "--format" in call:
             out = "".join(
@@ -56,6 +62,9 @@ class FakeDocker:
             )
             port = call[call.index("-p") + 1].split(":")[1]
             self.containers[call[call.index("--name") + 1]] = labels | {"port": port}
+        elif call[0] == "run" and "original/*" in call:
+            if self.has_model:
+                cache_model(self.home, "openai--gpt-oss-120b", call[call.index("original/*") - 1])
         elif call[0] == "run" and any("snapshot_download" in a for a in call):
             if self.has_draft:
                 cache_draft(self.home, call[-1] or "fetched")
@@ -100,6 +109,17 @@ def cache_draft(home: Path, revision: str, model: str = "nvidia--Nemotron-3.5-Pa
     (draft / "model.safetensors").touch()
 
 
+def cache_model(home: Path, repo: str, revision: str, *, missing: str = "") -> None:
+    snapshot = home / f".cache/huggingface/hub/models--{repo}/snapshots/{revision}"
+    snapshot.mkdir(parents=True, exist_ok=True)
+    shards = ["model-1.safetensors", "model-2.safetensors"]
+    index = {"weight_map": dict(zip("ab", shards, strict=True))}
+    (snapshot / "model.safetensors.index.json").write_text(json.dumps(index))
+    for name in [*shards, "config.json", "tokenizer.json", "tokenizer_config.json"]:
+        if name != missing:
+            (snapshot / name).touch()
+
+
 @pytest.fixture
 def docker(tmp_path: Path) -> FakeDocker:
     (tmp_path / "templates").mkdir()
@@ -114,6 +134,8 @@ def make_launcher(docker: FakeDocker, **kwargs: Any) -> Launcher:
         "in_use": lambda port: False,
         "ready": lambda *a: 12.0,
         "echo": lambda text: None,
+        "memory": lambda: (115.0, 121.7),
+        "download": lambda url: b"vocabulary",
     }
     return Launcher("~/.cache/aux", **{**defaults, **kwargs})
 
@@ -128,10 +150,11 @@ def flag(call: list[str], name: str) -> str:
 
 
 def test_every_profile_is_pinned_and_images_are_digests() -> None:
-    assert list(CONFIG.services) == ["embed", "rerank", "parse"]
-    for service in CONFIG.services.values():
+    assert list(CONFIG.services) == ["embed", "rerank", "parse", "chat"]
+    for name, service in CONFIG.services.items():
         assert "@sha256:" in service.image
-        assert service.profile == "reference"
+        assert service.exclusive == (name == "chat")
+        assert service.profile == ("gpt-oss-120b" if name == "chat" else "reference")
         for profile in service.profiles.values():
             assert re.fullmatch("[0-9a-f]{40}", profile.revision or "")
 
@@ -396,6 +419,149 @@ def test_status_shows_model_address_and_memory(
 
 
 # --------------------------------------------------------------------------------------------
+# A service that runs alone
+# --------------------------------------------------------------------------------------------
+
+
+def chat_server(sha_of: bytes = b"vocabulary") -> Server:
+    """The chat service, with its vocabulary file swapped for a small stand-in."""
+    wanted = CacheFile(
+        path="tiktoken/vocab",
+        url="https://example.invalid/vocab",
+        sha256=hashlib.sha256(sha_of).hexdigest(),
+    )
+    return dataclasses.replace(resolve(CONFIG, "chat"), files=(wanted,))
+
+
+def test_chat_command_has_the_profile_settings(docker: FakeDocker) -> None:
+    command = make_launcher(docker).command(resolve(CONFIG, "chat"))
+    assert flag(command, "--name") == "aie-local-llm-vllm"
+    assert flag(command, "-p") == "127.0.0.1:8000:8000"
+    assert flag(command, "--gpu-memory-utilization") == "0.7"
+    assert flag(command, "--max-model-len") == "32768"
+    assert flag(command, "--reasoning-parser") == "openai_gptoss"
+    assert "TIKTOKEN_ENCODINGS_BASE=/tmp/.cache/tiktoken" in command
+    assert flag(command, "--revision") == CONFIG.services["chat"].profiles["gpt-oss-120b"].revision
+    assert "HF_HUB_OFFLINE=1" in command
+
+
+def test_model_is_downloaded_without_the_skipped_paths_before_an_offline_start(
+    docker: FakeDocker,
+) -> None:
+    make_launcher(docker).up(chat_server())
+    download = next(c for c in docker.calls if "original/*" in c)
+    assert download[-4:] == [
+        "openai/gpt-oss-120b",
+        str(chat_server().revision),
+        "original/*",
+        "metal/*",
+    ]
+    assert docker.calls.index(download) < docker.calls.index(docker.server_calls()[0])
+
+
+@pytest.mark.parametrize("missing", ["", "model-2.safetensors", "tokenizer.json"])
+def test_only_an_incomplete_model_is_downloaded(docker: FakeDocker, missing: str) -> None:
+    revision = str(chat_server().revision)
+    cache_model(docker.home, "openai--gpt-oss-120b", revision, missing=missing)
+    make_launcher(docker).up(chat_server())
+    assert any("original/*" in c for c in docker.calls) == bool(missing)
+
+
+def test_a_download_that_leaves_the_model_incomplete_stops_the_start(docker: FakeDocker) -> None:
+    docker.has_model = False
+    with pytest.raises(LauncherError, match="incomplete"):
+        make_launcher(docker).up(chat_server())
+    assert not docker.server_calls()
+
+
+def test_chat_overrides_use_their_own_prefix() -> None:
+    env = {"CHAT_GPU_MEMORY_UTILIZATION": "0.6", "NEMOTRON_CHAT_PORT": "9999"}
+    server = resolve(CONFIG, "chat", env=env)
+    assert server.gpu_memory_utilization == "0.6" and server.port == 8000
+    other = resolve(CONFIG, "chat", env={"CHAT_MODEL": "org/other"})
+    assert not other.env and not other.files and "--reasoning-parser" not in other.flags
+    named = resolve(CONFIG, "chat", "gpt-oss-120b", env={"CHAT_MODEL": "org/other"})
+    assert named.ignored == ("CHAT_MODEL",)
+
+
+def test_exclusive_service_refuses_and_names_what_to_stop(
+    docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.aux_models.launcher.gpu_memory_mib", lambda name: 17107)
+    make_launcher(docker).up(resolve(CONFIG, "embed"))
+    started = len(docker.server_calls())
+    launcher = make_launcher(docker, memory=lambda: (84.0, 121.7))
+    with pytest.raises(LauncherError) as refused:
+        launcher.up(chat_server())
+    message = str(refused.value)
+    assert "needs 85 GiB" in message and "84 GiB are available" in message
+    assert "aie-local-llm-nemotron-embed (17107 MiB)" in message and "stop.sh" in message
+    assert len(docker.server_calls()) == started
+
+
+def test_exclusive_service_with_nothing_of_ours_running(docker: FakeDocker) -> None:
+    launcher = make_launcher(docker, memory=lambda: (10.0, 121.7))
+    with pytest.raises(LauncherError, match="No container of this project"):
+        launcher.up(chat_server())
+
+
+def test_other_services_do_not_check_memory_or_go_offline(docker: FakeDocker) -> None:
+    make_launcher(docker, memory=lambda: (0.0, 121.7)).up(resolve(CONFIG, "embed"))
+    assert "HF_HUB_OFFLINE=1" not in docker.server_calls()[0]
+
+
+def test_cache_file_is_downloaded_once_and_checked(docker: FakeDocker) -> None:
+    fetched: list[str] = []
+
+    def download(url: str) -> bytes:
+        fetched.append(url)
+        return b"vocabulary"
+
+    launcher = make_launcher(docker, download=download)
+    launcher.up(chat_server())
+    target = docker.home / ".cache/aux/tiktoken/vocab"
+    assert target.read_bytes() == b"vocabulary"
+    launcher.down()
+    launcher.up(chat_server())
+    assert len(fetched) == 1
+    launcher.down()
+    target.write_bytes(b"damaged")
+    launcher.up(chat_server())
+    assert len(fetched) == 2 and target.read_bytes() == b"vocabulary"
+
+
+def test_cache_file_with_the_wrong_checksum_stops_the_start(docker: FakeDocker) -> None:
+    with pytest.raises(LauncherError, match="checksum"):
+        make_launcher(docker).up(chat_server(sha_of=b"something else"))
+    assert not docker.server_calls()
+    assert not (docker.home / ".cache/aux/tiktoken/vocab").exists()
+
+
+@pytest.mark.parametrize("path", ["/etc/x", "../x", "a/../../x"])
+def test_cache_file_stays_inside_the_cache(path: str) -> None:
+    with pytest.raises(ValueError, match="inside the cache"):
+        CacheFile(path=path, url="https://example.invalid/x", sha256="0" * 64)
+
+
+def test_up_all_leaves_out_the_service_that_runs_alone(
+    docker: FakeDocker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["up", "all", "--dry-run"], make_launcher(docker)) == 0
+    out = capsys.readouterr().out
+    assert out.count("docker run -d") == 3 and "gpt-oss" not in out
+    assert main(["up", "all", "--profile", "gpt-oss-120b"], make_launcher(docker)) == 1
+    assert main(["up", "chat", "--dry-run"], make_launcher(docker)) == 0
+    assert "openai/gpt-oss-120b" in capsys.readouterr().out
+
+
+def test_down_stops_the_chat_server_by_name(docker: FakeDocker) -> None:
+    launcher = make_launcher(docker)
+    launcher.up(chat_server())
+    assert main(["down", "chat"], launcher) == 0
+    assert not docker.containers
+
+
+# --------------------------------------------------------------------------------------------
 # Command line, wrappers and the stop script
 # --------------------------------------------------------------------------------------------
 
@@ -403,7 +569,7 @@ def test_status_shows_model_address_and_memory(
 @pytest.fixture(autouse=True)
 def no_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in list(os.environ):
-        if name.startswith("NEMOTRON_"):
+        if name.startswith(("NEMOTRON_", "CHAT_")):
             monkeypatch.delenv(name)
 
 

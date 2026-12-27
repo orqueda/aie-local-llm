@@ -1,0 +1,167 @@
+{
+  "label": "gpt-oss-120b-checks",
+  "mode": "checks",
+  "model": "openai/gpt-oss-120b",
+  "config": {
+    "base_url": "http://127.0.0.1:8000/v1",
+    "model": "openai/gpt-oss-120b",
+    "label": "gpt-oss-120b-checks",
+    "container": "aie-local-llm-vllm",
+    "concurrencies": [
+      1,
+      8,
+      24
+    ],
+    "prompt_tokens": [
+      1000,
+      8000
+    ],
+    "max_tokens": 512,
+    "check_max_tokens": 4096,
+    "repeats": 3,
+    "timeout_s": 900.0
+  },
+  "started_at": "2026-12-27T00:19:07-0800",
+  "identity": {
+    "container": "aie-local-llm-vllm",
+    "image": "vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34",
+    "image_digest": "sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34",
+    "server_flags": [
+      "openai/gpt-oss-120b",
+      "--served-model-name",
+      "openai/gpt-oss-120b",
+      "--max-model-len",
+      "32768",
+      "--gpu-memory-utilization",
+      "0.7",
+      "--revision",
+      "b5c939de8f754692c1647ca79fbf85e8c1e70f8a",
+      "--tokenizer-revision",
+      "b5c939de8f754692c1647ca79fbf85e8c1e70f8a",
+      "--dtype",
+      "bfloat16",
+      "--reasoning-parser",
+      "openai_gptoss",
+      "--tool-call-parser",
+      "openai",
+      "--enable-auto-tool-choice"
+    ],
+    "load_seconds": 535.4,
+    "vllm_version": "0.32.0",
+    "model_revision": {
+      "revision": "b5c939de8f754692c1647ca79fbf85e8c1e70f8a",
+      "source": "--revision"
+    }
+  },
+  "memory_before": {
+    "host_used_mib": 96492,
+    "host_available_mib": 28115,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.02,
+      "some_avg300": 0.21,
+      "full_avg10": 0.0,
+      "full_avg60": 0.02,
+      "full_avg300": 0.21
+    }
+  },
+  "gpu_memory_mib": 85582,
+  "checks": {
+    "json_schema": {
+      "passed": true,
+      "levels": [
+        {
+          "in_flight": 1,
+          "requests": 12,
+          "valid": 12,
+          "with_separate_reasoning": 12,
+          "expected_verdict": 12,
+          "failures": []
+        },
+        {
+          "in_flight": 8,
+          "requests": 12,
+          "valid": 12,
+          "with_separate_reasoning": 12,
+          "expected_verdict": 12,
+          "failures": []
+        },
+        {
+          "in_flight": 24,
+          "requests": 24,
+          "valid": 24,
+          "with_separate_reasoning": 24,
+          "expected_verdict": 24,
+          "failures": []
+        }
+      ]
+    },
+    "reasoning_effort": {
+      "passed": true,
+      "efforts": {
+        "low": {
+          "completion_tokens": [
+            40,
+            45,
+            68,
+            46
+          ],
+          "mean_completion_tokens": 50,
+          "correct": 4,
+          "errors": []
+        },
+        "medium": {
+          "completion_tokens": [
+            54,
+            97,
+            81,
+            55
+          ],
+          "mean_completion_tokens": 72,
+          "correct": 4,
+          "errors": []
+        },
+        "high": {
+          "completion_tokens": [
+            162,
+            152,
+            98,
+            65
+          ],
+          "mean_completion_tokens": 119,
+          "correct": 4,
+          "errors": []
+        }
+      }
+    },
+    "repeatability": {
+      "passed": true,
+      "items": 12,
+      "repeats": 3,
+      "same_verdict": 12,
+      "same_content": 8
+    },
+    "garbled_output": {
+      "passed": true,
+      "known_correct": 8,
+      "known_total": 8,
+      "replies_scanned": 104,
+      "garbled": [],
+      "garbled_count": 0,
+      "wrong": []
+    }
+  },
+  "memory_after": {
+    "host_used_mib": 96511,
+    "host_available_mib": 28096,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.12,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.12
+    }
+  },
+  "gpu_memory_mib_after": 85582
+}
