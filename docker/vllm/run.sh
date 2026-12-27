@@ -19,7 +19,8 @@ fi
 
 # Pinned by digest so results are reproducible; override VLLM_IMAGE to try another build.
 VLLM_IMAGE=${VLLM_IMAGE:-"vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34"}
-VLLM_MODEL=${VLLM_MODEL:-"Qwen/Qwen2.5-3B-Instruct"}
+DEFAULT_MODEL="Qwen/Qwen3.5-9B"
+VLLM_MODEL=${VLLM_MODEL:-"${DEFAULT_MODEL}"}
 VLLM_PORT=${VLLM_PORT:-8000}
 VLLM_MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-4096}
 # Fraction of the whole unified memory pool (shared with the CPU and every other service on this
@@ -36,6 +37,13 @@ VLLM_EXTRA_ARGS=${VLLM_EXTRA_ARGS:-}
 VLLM_MTP_TOKENS=${VLLM_MTP_TOKENS:-}
 if [ -n "${VLLM_MTP_TOKENS}" ]; then
   VLLM_EXTRA_ARGS="${VLLM_EXTRA_ARGS} --speculative-config {\"method\":\"mtp\",\"num_speculative_tokens\":${VLLM_MTP_TOKENS}}"
+fi
+
+# The default model reasons before it answers, so it starts with its reasoning parser and with thinking off.
+# Other models get neither. VLLM_EXTRA_ARGS comes later on the command line, so it can override them.
+model_args=()
+if [ "${VLLM_MODEL}" = "${DEFAULT_MODEL}" ]; then
+  model_args=(--reasoning-parser qwen3 --default-chat-template-kwargs '{"enable_thinking":false}')
 fi
 
 if [ -z "${HF_TOKEN:-}" ]; then
@@ -63,6 +71,7 @@ docker run -d --rm --name aie-local-llm-vllm \
   --max-model-len "${VLLM_MAX_MODEL_LEN}" \
   --gpu-memory-utilization "${VLLM_GPU_MEMORY_UTILIZATION}" \
   --served-model-name "${VLLM_MODEL}" \
+  "${model_args[@]}" \
   ${VLLM_EXTRA_ARGS}
 
 echo "vLLM starting on 127.0.0.1:${VLLM_PORT} with model ${VLLM_MODEL}."

@@ -59,8 +59,11 @@ each `docker/*/run.sh` script loads the repo-root `.env` itself before launching
 # edit .env and set HF_TOKEN=hf_xxx  # https://huggingface.co/docs/hub/en/security-tokens
 ```
 
-Each script pulls/launches its container and prints a readiness check. vLLM, vLLM+LMCache and SGLang
-default to the already-cached `Qwen/Qwen2.5-3B-Instruct` model; override with `VLLM_MODEL`/`SGLANG_MODEL`.
+Each script pulls/launches its container and prints a readiness check. `docker/vllm/run.sh` defaults to
+`Qwen/Qwen3.5-9B`, the model `config/engines.yaml` enables (about 19 GB, downloaded on the first start).
+For this model the script adds its reasoning parser and turns thinking off, so it answers directly
+([Tutorial 1](docs/tutorial-1-run-a-local-llm.md) shows how to turn it on). The vLLM+LMCache and SGLang scripts default to
+`Qwen/Qwen2.5-3B-Instruct`. Override with `VLLM_MODEL`/`SGLANG_MODEL`.
 Each example below runs the engine, polls its own stated health check until it answers, confirms the
 port is loopback-only, then stops it — copy-paste one at a time (`docker/stop.sh` is safe to call even if
 nothing is running, so you don't need to track what's up before moving to the next engine).
@@ -224,12 +227,14 @@ Each has its own tutorial with a worked request/response:
 [parser](docs/tutorial-4-document-parsing-model.md). The embedder and reranker also come as smaller and
 4-bit checkpoints, compared in [Benchmarking](docs/benchmarking.md#smaller-and-quantized-checkpoints).
 
-The same launcher starts a large chat model, `openai/gpt-oss-120b`, that runs alone: stop the other
-services first. `up all` leaves it out. See [A large chat model that runs alone](docs/large-chat-model.md).
+The same launcher starts a chat model that runs alone: `openai/gpt-oss-120b`, or the lighter
+`nvidia/Gemma-4-26B-A4B-NVFP4`. Stop the other services first; `up all` leaves it out. See
+[Chat models that run alone](docs/large-chat-model.md).
 
 ```bash
 bash docker/stop.sh                          # stop the other services
-uv run python -m app.aux_models up chat      # first start downloads 65 GB
+uv run python -m app.aux_models up chat      # gpt-oss-120b; first start downloads 65 GB
+uv run python -m app.aux_models up chat --profile gemma-4-26b   # or Gemma, about 19 GB
 uv run python -m app.aux_models down chat
 ```
 
@@ -273,7 +278,7 @@ curl http://127.0.0.1:9100/health
 curl http://127.0.0.1:9100/v1/models
 curl -X POST http://127.0.0.1:9100/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model": "Qwen/Qwen2.5-3B-Instruct", "messages": [{"role": "user", "content": "hi"}]}'
+  -d '{"model": "Qwen/Qwen3.5-9B", "messages": [{"role": "user", "content": "hi"}]}'
 ```
 
 ## Running the UI
@@ -302,7 +307,7 @@ bash docker/vllm/run.sh
 uv run python bench/serve_bench.py wait --base-url http://127.0.0.1:8000/v1
 
 uv run python bench/serve_bench.py run --base-url http://127.0.0.1:8000/v1 \
-  --model Qwen/Qwen2.5-3B-Instruct --label vllm-3b --tests decode,concurrency,json
+  --model Qwen/Qwen3.5-9B --label vllm-9b --tests decode,concurrency,json
 ```
 
 - Stop the system:

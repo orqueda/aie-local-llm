@@ -157,6 +157,42 @@ def test_http_errors_are_recorded_not_raised() -> None:
         cc.measure_perf(client, config())
 
 
+def switch_server(body: dict[str, Any]) -> Any:
+    """A model that reasons only when the request turns thinking on."""
+    out = good_server(body)
+    on = body.get("chat_template_kwargs", {}).get("enable_thinking", False)
+    out["choices"][0]["message"]["reasoning"] = "Thinking." if on else None
+    out["usage"]["completion_tokens"] = 200 if on else 5
+    return out
+
+
+def test_a_model_with_a_thinking_switch_is_checked_both_ways() -> None:
+    result = cc.run_checks(client_for(switch_server), config(thinking_switch=True))
+    assert list(result) == [
+        "json_schema",
+        "json_schema_thinking",
+        "thinking_switch",
+        "repeatability",
+        "repeatability_thinking",
+        "garbled_output",
+    ]
+    assert all(check["passed"] for check in result.values()), result
+    assert result["thinking_switch"]["modes"]["on"]["mean_completion_tokens"] == 200
+
+
+@pytest.mark.parametrize("reasoning", ["Always thinking.", None])
+def test_a_switch_that_does_nothing_fails(reasoning: str | None) -> None:
+    def server(body: dict[str, Any]) -> Any:
+        out = good_server(body)
+        out["choices"][0]["message"]["reasoning"] = reasoning
+        return out
+
+    result = cc.run_checks(client_for(server), config(thinking_switch=True))
+    assert not result["thinking_switch"]["passed"]
+    failed = "json_schema" if reasoning else "json_schema_thinking"
+    assert not result[failed]["passed"]
+
+
 def test_perf_grid_has_unique_prompts_and_counts_full_length_outputs() -> None:
     prompts: list[str] = []
 

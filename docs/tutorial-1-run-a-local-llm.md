@@ -30,27 +30,28 @@ container automatically — no need to export it in your shell.
 
 ## 1. Launch vLLM with this model
 
-`Qwen/Qwen3.5-9B` is a *reasoning* model — by default it generates a full chain-of-thought
-(`<think>...</think>`) before every answer, even for something like "12\*17". That's slower and, without
-telling vLLM how to parse it, the thinking/answer boundary can come out garbled in the response. Launch
-with `--reasoning-parser qwen3` so vLLM parses it correctly, and
-`--default-chat-template-kwargs '{"enable_thinking": false}'` to skip the chain-of-thought entirely for
-quick, direct answers (this is the model's own documented switch — see
-[Qwen's vLLM deployment guide](https://qwen.readthedocs.io/en/latest/deployment/vllm.html)):
+`Qwen/Qwen3.5-9B` is the script's default model. It is a *reasoning* model: left to itself it writes a
+chain-of-thought before every answer, even for something like "12\*17". For it the script therefore adds
+`--reasoning-parser qwen3`, which keeps the thinking apart from the answer, and
+`--default-chat-template-kwargs '{"enable_thinking":false}'`, which skips the chain-of-thought for quick,
+direct answers (the model's own documented switch, see
+[Qwen's vLLM deployment guide](https://qwen.readthedocs.io/en/latest/deployment/vllm.html)). Other models
+get neither flag.
 
 ```bash
 cd aie-local-llm
-VLLM_MODEL=Qwen/Qwen3.5-9B \
-VLLM_EXTRA_ARGS='--reasoning-parser qwen3 --default-chat-template-kwargs {"enable_thinking":false}' \
-  bash docker/vllm/run.sh
+bash docker/vllm/run.sh
 ```
 
-For harder questions where you want the model to actually reason, keep `--reasoning-parser qwen3` but
-drop `--default-chat-template-kwargs ...` — the model will think by default, taking longer per request,
-but `--reasoning-parser qwen3` still keeps the response clean: vLLM strips the `<think>...</think>` block
-into its own `reasoning_content` field, so this gateway's `content` only ever gets the final answer
-either way. (This gateway doesn't currently surface `reasoning_content` itself — just the clean final
-answer in `content`.)
+For harder questions where you want the model to reason, turn thinking on:
+
+```bash
+VLLM_EXTRA_ARGS='--default-chat-template-kwargs {"enable_thinking":true}' bash docker/vllm/run.sh
+```
+
+Each request then takes longer and needs a larger `max_tokens`. vLLM logs a "duplicate keys" note and uses
+your value. The reasoning comes back in the response's `reasoning` field, so `content` holds only the final
+answer. (This gateway doesn't pass `reasoning` on.)
 
 The first run downloads the model to `~/.cache/huggingface` (several GB) — expect this step to take a
 few minutes depending on your network. Wait for it to come up:
@@ -170,8 +171,8 @@ find . -path ./.venv -prune -o \
 | Gateway's `/v1/chat/completions` returns 502 | `config/engines.yaml`'s `model` doesn't match what vLLM was launched with, or the container isn't up | Confirm with `curl http://localhost:8000/v1/models` directly against vLLM |
 | Gateway returns `{"detail":"The requested model/engine is not configured."}` | Step 2 was skipped (or the request's `"model"` doesn't match): `config/engines.yaml`'s active `vllm` entry still has its previous `model` value, not what you launched | Edit `config/engines.yaml` (step 2) to match, then restart the gateway; `curl http://127.0.0.1:9100/v1/models` should report the model you launched |
 | `docker logs` shows "sending unauthenticated requests to the HF Hub" | `HF_TOKEN` isn't set in `.env` | Set it in `.env` (see step 0), then `bash docker/stop.sh` and relaunch |
-| Answer is slow and full of `<think>...</think>` reasoning text | Qwen3.5-9B reasons by default | Relaunch with `--default-chat-template-kwargs '{"enable_thinking":false}'` (step 1) |
-| Answer is truncated or ends with garbled text (e.g. a stray `cw` near `</think>`) | vLLM was launched without `--reasoning-parser qwen3`, so it can't correctly split thinking from the final answer | Relaunch with `VLLM_EXTRA_ARGS` including `--reasoning-parser qwen3` (step 1) |
+| Answer is slow or cut off before it starts | Thinking is on (`VLLM_EXTRA_ARGS`, or another reasoning model) | Relaunch without the override (step 1), or raise `max_tokens` |
+| Answer is truncated or ends with garbled text (e.g. a stray `cw` near `</think>`) | A Qwen3 model other than the default was launched without `--reasoning-parser qwen3`, so vLLM can't split thinking from the answer | Relaunch with `VLLM_EXTRA_ARGS` including `--reasoning-parser qwen3` |
 | `"finish_reason": "length"` and the answer stops mid-sentence, but there's no `<think>` tag anywhere | Thinking is correctly disabled, but Qwen3.5-9B still explains its reasoning in the final answer and ran out of `max_tokens` | Not a thinking leak — either raise `max_tokens` (~200 for simple arithmetic) or ask for a direct answer in the prompt, as in step 4 |
 | `docker logs` shows repeated warnings like `Attempted to load weight layers.N.linear_attn.norm.weight with dtype torch.float32 into parameter with dtype torch.bfloat16` | Harmless: this checkpoint stores a handful of normalization weights (in its linear-attention blocks) in fp32 for numerical stability, same as several other hybrid-attention models; vLLM downcasts them to match `--dtype bfloat16` | Nothing to fix — it's not a quantization fallback and doesn't affect the rest of the model, which loads as bf16 throughout |
 

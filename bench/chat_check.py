@@ -1,8 +1,9 @@
 """Check and time a reasoning chat model on its OpenAI-compatible endpoint, with synthetic data.
 
 ``checks``: JSON-schema output with requests in flight, reasoning effort, repeatability at
-temperature 0 and garbled output. ``perf``: tokens/s and p50/p95 latency by prompt length and
-requests in flight.
+temperature 0 and garbled output. With ``--thinking-switch``, for a model that only turns reasoning
+on and off, the JSON and repeatability checks run both ways and the effort check compares the two.
+``perf``: tokens/s and p50/p95 latency by prompt length and requests in flight.
 
     uv run python bench/chat_check.py checks --model M --label L --container C
     uv run python bench/chat_check.py perf --model M --label L --container C --prompt-tokens 1000
@@ -16,7 +17,7 @@ import re
 import statistics
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -34,6 +35,8 @@ from bench.serve_bench import build_prefill_prompt, lines_for_tokens, memory_sna
 
 DATA_PATH = Path(__file__).parent / "data/chat_checks.json"
 EFFORTS = ("low", "medium", "high")
+THINKING_OFF: dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": False}}
+THINKING_ON: dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": True}}
 # Channel markers of the model's chat format; none should reach a client.
 _MARKERS = re.compile(r"<\|[a-z_]+\|>")
 # A short piece of text repeated back to back many times: a generation loop.
@@ -59,6 +62,7 @@ class Config:
     check_max_tokens: int = 4096
     repeats: int = 3
     first_seed: int = 0
+    thinking_switch: bool = False
     timeout_s: float = 900.0
 
 
@@ -147,12 +151,22 @@ def parse_verdict(reply: Reply) -> Verdict | None:
 
 
 def check_schema(
-    client: httpx.Client, cfg: Config, items: list[dict[str, str]], seen: list[Reply]
+    client: httpx.Client,
+    cfg: Config,
+    items: list[dict[str, str]],
+    seen: list[Reply],
+    extra: dict[str, Any] | None = None,
+    *,
+    reasoning: bool = True,
 ) -> dict[str, Any]:
+    """Content matches the schema, with reasoning apart from it, or none when it is off."""
     levels = []
     for workers in cfg.concurrencies:
         chosen = [items[i % len(items)] for i in range(max(len(items), workers))]
-        requests = [(statement_prompt(i), {"response_format": schema_format()}) for i in chosen]
+        requests = [
+            (statement_prompt(i), {"response_format": schema_format(), **(extra or {})})
+            for i in chosen
+        ]
         replies = send_all(client, cfg, requests, workers)
         seen += replies
         verdicts = [parse_verdict(r) for r in replies]
@@ -175,7 +189,11 @@ def check_schema(
             }
         )
     return {
-        "passed": all(x["valid"] == x["requests"] == x["with_separate_reasoning"] for x in levels),
+        "passed": all(
+            x["valid"] == x["requests"]
+            and x["with_separate_reasoning"] == (x["requests"] if reasoning else 0)
+            for x in levels
+        ),
         "levels": levels,
     }
 
@@ -205,12 +223,44 @@ def check_effort(
     return {"passed": ordered and not errors, "efforts": efforts}
 
 
+def check_switch(
+    client: httpx.Client, cfg: Config, questions: list[dict[str, str]], seen: list[Reply]
+) -> dict[str, Any]:
+    """Reasoning appears only when turned on, and makes the output longer."""
+    modes: dict[str, dict[str, Any]] = {}
+    for mode, extra in (("off", THINKING_OFF), ("on", THINKING_ON)):
+        replies = send_all(client, cfg, [(q["question"], extra) for q in questions], 1)
+        seen += replies
+        modes[mode] = {
+            "completion_tokens": [r.completion_tokens for r in replies],
+            "mean_completion_tokens": round(statistics.mean(r.completion_tokens for r in replies)),
+            "with_reasoning": sum(bool(r.reasoning) for r in replies),
+            "correct": sum(
+                q["answer"].lower() in r.content.lower()
+                for q, r in zip(questions, replies, strict=True)
+            ),
+            "errors": [r.error for r in replies if r.error][:3],
+        }
+    off, on = modes["off"], modes["on"]
+    return {
+        "passed": off["with_reasoning"] == 0
+        and on["with_reasoning"] == len(questions)
+        and off["mean_completion_tokens"] < on["mean_completion_tokens"]
+        and not off["errors"] + on["errors"],
+        "modes": modes,
+    }
+
+
 def check_repeat(
-    client: httpx.Client, cfg: Config, items: list[dict[str, str]], seen: list[Reply]
+    client: httpx.Client,
+    cfg: Config,
+    items: list[dict[str, str]],
+    seen: list[Reply],
+    extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Each item several times, interleaved and in flight together, as a batch run would be."""
     requests = [
-        (statement_prompt(i), {"response_format": schema_format()}) for i in items
+        (statement_prompt(i), {"response_format": schema_format(), **(extra or {})}) for i in items
     ] * cfg.repeats
     replies = send_all(client, cfg, requests, 8)
     seen += replies
@@ -260,16 +310,31 @@ def check_garbage(
 
 def run_checks(client: httpx.Client, cfg: Config) -> dict[str, Any]:
     data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
-    seen: list[Reply] = []
+    statements, seen = data["statements"], list[Reply]()
+    steps: dict[str, Callable[[], dict[str, Any]]]
+    if cfg.thinking_switch:
+        off, on = THINKING_OFF, THINKING_ON
+        steps = {
+            "json_schema": lambda: check_schema(
+                client, cfg, statements, seen, off, reasoning=False
+            ),
+            "json_schema_thinking": lambda: check_schema(client, cfg, statements, seen, on),
+            "thinking_switch": lambda: check_switch(client, cfg, data["reasoning"], seen),
+            "repeatability": lambda: check_repeat(client, cfg, statements, seen, off),
+            "repeatability_thinking": lambda: check_repeat(client, cfg, statements, seen, on),
+        }
+    else:
+        steps = {
+            "json_schema": lambda: check_schema(client, cfg, statements, seen),
+            "reasoning_effort": lambda: check_effort(client, cfg, data["reasoning"], seen),
+            "repeatability": lambda: check_repeat(client, cfg, statements, seen),
+        }
+    # Last: it scans the replies of the others.
+    steps["garbled_output"] = lambda: check_garbage(client, cfg, data["known"], seen)
     checks = {}
-    for name, check, items in [
-        ("json_schema", check_schema, data["statements"]),
-        ("reasoning_effort", check_effort, data["reasoning"]),
-        ("repeatability", check_repeat, data["statements"]),
-        ("garbled_output", check_garbage, data["known"]),  # last: it scans the replies above
-    ]:
+    for name, step in steps.items():
         print(f"[{cfg.label}] {name} ...", file=sys.stderr, flush=True)
-        checks[name] = check(client, cfg, items, seen)
+        checks[name] = step()
     return checks
 
 
@@ -346,6 +411,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument(
         "--first-seed", type=int, default=0, help="change it so a later run sends uncached prompts"
+    )
+    parser.add_argument(
+        "--thinking-switch",
+        action="store_true",
+        help="the model turns reasoning on and off instead of taking effort levels",
     )
     parser.add_argument("--out", type=Path, default=Path("bench/results"))
     return parser

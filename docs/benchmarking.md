@@ -406,7 +406,7 @@ Raw results: [`bench/results/`](../bench/results/) and `bench/results/aux_result
 
 Setup: one DGX Spark, vLLM 0.32.0 with the `chat` service of `config/aux-models.yaml` (memory fraction
 0.7, context 32,768, default attention backend), no other model server running. See
-[A large chat model that runs alone](large-chat-model.md).
+[Chat models that run alone](large-chat-model.md).
 
 | Measure | Value |
 |:--|:--|
@@ -440,4 +440,35 @@ request failed.
 - The load times assume the weights are already downloaded.
 
 Raw results: `bench/results/gpt-oss-120b-*.json`.
+
+## Gemma 4 26B-A4B, running alone (December 2026)
+
+Setup as for gpt-oss above, with the `gemma-4-26b` profile (`nvidia/Gemma-4-26B-A4B-NVFP4`): vLLM 0.32.0,
+memory fraction 0.7, context 32,768, thinking off (the model's default).
+
+| Measure | Value |
+|:--|:--|
+| Start until ready (weights already downloaded, page cache not cleared) | 253 s |
+| GPU memory | 83,693 MiB at start, 84,223 MiB under load |
+| KV cache | 62.1 GiB, 2.29M tokens (70 requests of 32,768) |
+| Host memory still available | about 25 GiB (lowest sample 24.1 GiB) |
+
+Speed with the same kind of synthetic prompts, 512 output tokens per request, temperature 0, medians of 3
+repeats; no request failed. Prompt sizes differ a little from the gpt-oss table because the models
+tokenize differently.
+
+| Prompt tokens | In flight | Output tokens/s, all requests | Prompt tokens/s | Latency p50 / p95 |
+|--:|--:|--:|--:|--:|
+| 900 | 1 | 29 | 51 | 17.7 / 17.7 s |
+| 900 | 8 | 170 | 299 | 24 / 24 s |
+| 900 | 24 | 346 | 608 | 35 / 37 s |
+| 7,920 | 1 | 26 | 409 | 19.3 / 19.4 s |
+| 7,920 | 8 | 116 | 1,791 | 35 / 43 s |
+| 7,920 | 24 | 179 | 2,777 | 67 / 95 s |
+
+- For one request, gpt-oss is faster (34 and 29 output tokens/s); from 8 in flight Gemma is.
+- These runs compare equal output lengths. A real reply with thinking off is much shorter than one with
+  reasoning: a schema verdict took about 30 output tokens without thinking and about 250 with it.
+
+Raw results: `bench/results/gemma-4-26b-*.json`.
 

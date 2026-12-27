@@ -1,0 +1,130 @@
+{
+  "label": "gemma-4-26b-perf-1k",
+  "mode": "perf",
+  "model": "nvidia/Gemma-4-26B-A4B-NVFP4",
+  "config": {
+    "base_url": "http://127.0.0.1:8000/v1",
+    "model": "nvidia/Gemma-4-26B-A4B-NVFP4",
+    "label": "gemma-4-26b-perf-1k",
+    "container": "aie-local-llm-vllm-gemma-4-26b",
+    "concurrencies": [
+      1,
+      8,
+      24
+    ],
+    "prompt_tokens": [
+      1000
+    ],
+    "max_tokens": 512,
+    "check_max_tokens": 4096,
+    "repeats": 3,
+    "first_seed": 0,
+    "thinking_switch": false,
+    "timeout_s": 900.0
+  },
+  "started_at": "2026-12-27T11:47:01-0800",
+  "identity": {
+    "container": "aie-local-llm-vllm-gemma-4-26b",
+    "image": "vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34",
+    "image_digest": "sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34",
+    "server_flags": [
+      "nvidia/Gemma-4-26B-A4B-NVFP4",
+      "--served-model-name",
+      "nvidia/Gemma-4-26B-A4B-NVFP4",
+      "--max-model-len",
+      "32768",
+      "--gpu-memory-utilization",
+      "0.7",
+      "--revision",
+      "a19cfe00be84568a6867111c9a68c9c44fdcffe6",
+      "--tokenizer-revision",
+      "a19cfe00be84568a6867111c9a68c9c44fdcffe6",
+      "--dtype",
+      "bfloat16",
+      "--reasoning-parser",
+      "gemma4",
+      "--tool-call-parser",
+      "gemma4",
+      "--enable-auto-tool-choice"
+    ],
+    "load_seconds": 252.4,
+    "vllm_version": "0.32.0",
+    "model_revision": {
+      "revision": "a19cfe00be84568a6867111c9a68c9c44fdcffe6",
+      "source": "--revision"
+    }
+  },
+  "memory_before": {
+    "host_used_mib": 98395,
+    "host_available_mib": 26212,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.04,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.04
+    }
+  },
+  "gpu_memory_mib": 83693,
+  "grid": [
+    {
+      "prompt_tokens": 1000,
+      "in_flight": 1,
+      "requests": 4,
+      "repeats": 3,
+      "valid_requests": 12,
+      "truncated": 0,
+      "items_per_s": 0.06,
+      "items_per_s_min": 0.06,
+      "items_per_s_max": 0.06,
+      "tokens_per_s": 50.98,
+      "completion_tokens_per_s": 28.96,
+      "latency_p50_s": 17.68,
+      "latency_p95_s": 17.692
+    },
+    {
+      "prompt_tokens": 1000,
+      "in_flight": 8,
+      "requests": 16,
+      "repeats": 3,
+      "valid_requests": 48,
+      "truncated": 0,
+      "items_per_s": 0.33,
+      "items_per_s_min": 0.33,
+      "items_per_s_max": 0.33,
+      "tokens_per_s": 298.76,
+      "completion_tokens_per_s": 170.22,
+      "latency_p50_s": 24.078,
+      "latency_p95_s": 24.227
+    },
+    {
+      "prompt_tokens": 1000,
+      "in_flight": 24,
+      "requests": 48,
+      "repeats": 3,
+      "valid_requests": 144,
+      "truncated": 0,
+      "items_per_s": 0.68,
+      "items_per_s_min": 0.67,
+      "items_per_s_max": 0.68,
+      "tokens_per_s": 607.5,
+      "completion_tokens_per_s": 345.87,
+      "latency_p50_s": 35.323,
+      "latency_p95_s": 37.067
+    }
+  ],
+  "memory_after": {
+    "host_used_mib": 99010,
+    "host_available_mib": 25597,
+    "psi_memory": {
+      "some_avg10": 0.0,
+      "some_avg60": 0.0,
+      "some_avg300": 0.0,
+      "full_avg10": 0.0,
+      "full_avg60": 0.0,
+      "full_avg300": 0.0
+    }
+  },
+  "gpu_memory_mib_after": 84223
+}

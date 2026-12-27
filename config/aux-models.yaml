@@ -1,5 +1,5 @@
 # Models started by app/aux_models, each in its own container on its own loopback port: three that run
-# next to the chat engine (embed, rerank, parse) and a large chat model that runs alone (chat).
+# next to the chat engine (embed, rerank, parse) and chat models that run alone (chat, one profile each).
 # Start one with:  uv run python -m app.aux_models up <service|all> [--profile NAME]
 #
 # A service's settings apply to all its profiles. A profile names a checkpoint, pins its revision and
@@ -156,3 +156,13 @@ services:
           - path: tiktoken/o200k_base.tiktoken
             url: https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken
             sha256: 446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d
+      gemma-4-26b:
+        description: Gemma 4 26B-A4B, mixture of experts with NVFP4 weights (about 18 GiB). Lighter; more output with many requests.
+        model: nvidia/Gemma-4-26B-A4B-NVFP4
+        revision: a19cfe00be84568a6867111c9a68c9c44fdcffe6
+        flags:
+          --dtype: bfloat16
+          # Thinking stays off unless a request turns it on.
+          --reasoning-parser: gemma4
+          --tool-call-parser: gemma4
+          --enable-auto-tool-choice: true

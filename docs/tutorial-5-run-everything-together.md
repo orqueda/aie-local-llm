@@ -52,9 +52,7 @@ bash docker/nemotron-rerank/run.sh
 until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8011/health | grep -q 200; do sleep 5; done
 echo "rerank ready"
 
-VLLM_MODEL=Qwen/Qwen3.5-9B \
-VLLM_EXTRA_ARGS='--reasoning-parser qwen3 --default-chat-template-kwargs {"enable_thinking":false}' \
-  bash docker/vllm/run.sh
+bash docker/vllm/run.sh
 until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health | grep -q 200; do sleep 5; done
 echo "LLM ready"
 ```
@@ -62,9 +60,8 @@ echo "LLM ready"
 The three smaller services can also be started with one command, which waits for each in turn:
 `uv run python -m app.aux_models up all` (`status` shows their memory, `down all` stops them).
 
-Same flags as [Tutorial 1](tutorial-1-run-a-local-llm.md#1-launch-vllm-with-this-model) — without them,
-`Qwen/Qwen3.5-9B` reasons by default, and every chat request in step 3 comes back with a long
-`<think>...</think>` block ahead of the actual answer.
+As in [Tutorial 1](tutorial-1-run-a-local-llm.md#1-launch-vllm-with-this-model), the script starts
+`Qwen/Qwen3.5-9B` with thinking off.
 
 Confirm all four are up and still loopback-only:
 
@@ -120,7 +117,7 @@ batches, or stop a service.
    chat LLM's start and the first minutes of load, then stayed there, with all four containers healthy. A
    one-off step like that is different from swap that keeps growing: if it does, stop a service.
 
-If you swap in a bigger chat model (e.g. this project's NVFP4-quantized 27B default), redo this
+If you swap in a bigger chat model (e.g. the NVFP4-quantized 27B in `config/engines.yaml`), redo this
 measurement — its footprint is a different shape (less raw weight, more room used by KV cache at a
 given `--max-model-len`) and may leave much less headroom; lower `VLLM_GPU_MEMORY_UTILIZATION` if the
 chat engine fails to start, if `nvidia-smi` shows the total creeping close to the box's full pool, or if
@@ -185,7 +182,7 @@ don't need them again soon.
 | Everything starts, but the chat LLM is slower or drops `max_model_len` | Less KV-cache budget than when it runs alone, since the other three models already claimed part of the pool | Expected trade-off of running concurrently; raise `VLLM_GPU_MEMORY_UTILIZATION` if there's still headroom per step 2, or lower `VLLM_MAX_MODEL_LEN` |
 | One container fails to start with the others already running, but starts fine alone | Confirms a genuine budget conflict, not a config error | Stop everything (`bash docker/stop.sh`), relaunch in the order from step 1, re-measure after each one |
 | All four containers start fine, but swap in `free -g` keeps growing, or `vmstat 1`'s `si`/`so` columns show sustained traffic | Less memory is free than in step 2 — more is running on this host than in that measurement | Close other apps, stop a service you're not using, or lower `VLLM_GPU_MEMORY_UTILIZATION`; re-check `vmstat` after |
-| Chat LLM's response in step 3 is long and full of `<think>...</think>` reasoning text | Launched without the `--reasoning-parser qwen3 --default-chat-template-kwargs '{"enable_thinking":false}'` flags from step 1 | Relaunch with those flags (step 1); raising `max_tokens` instead just returns a longer version of the same reasoning |
+| Chat LLM's response in step 3 is slow, or cut off before the answer | Thinking is on (`VLLM_EXTRA_ARGS`, or another reasoning model) | Relaunch the chat LLM without the override (step 1) |
 
 ## Next step
 

@@ -1,17 +1,27 @@
-# A large chat model that runs alone
+# Chat models that run alone
 
-[`openai/gpt-oss-120b`](https://huggingface.co/openai/gpt-oss-120b) (Apache 2.0, mixture of experts, MXFP4
-weights, about 61 GiB) needs most of this machine's memory. Run it on its own: stop the other services,
-use it, then start them again.
+The `chat` service in `config/aux-models.yaml` starts one of two models on its own: stop the other services,
+use it, then start them again. Both are mixture-of-experts models under Apache 2.0.
+
+| Profile | Model | Weights | Use it for |
+|:--|:--|--:|:--|
+| `gpt-oss-120b` (default) | [`openai/gpt-oss-120b`](https://huggingface.co/openai/gpt-oss-120b), MXFP4 | about 61 GiB | the stronger model |
+| `gemma-4-26b` | [`nvidia/Gemma-4-26B-A4B-NVFP4`](https://huggingface.co/nvidia/Gemma-4-26B-A4B-NVFP4) | about 18 GiB | many requests at once (see below) |
+
+With 8 to 24 requests in flight Gemma produced 1.5 to 1.8 times as many output tokens per second as
+gpt-oss. For one request at a time it was no faster. Figures: [Benchmarking](benchmarking.md).
 
 ## Before the first start
 
-The first `up chat` downloads the weights, 65 GB, into the Hugging Face cache. The repository holds two
+The first `up chat` downloads the gpt-oss weights, 65 GB, into the Hugging Face cache. The repository holds two
 other copies of them (`original/`, `metal/`), which the launcher skips, and it then starts the server with
 `HF_HUB_OFFLINE=1`. Started any other way, vLLM downloads `original/` as well: another 65 GB.
 
 The model's chat format also needs a vocabulary file, `o200k_base.tiktoken`. The launcher downloads it once
 into `~/.cache/aie-local-llm` and checks it against its recorded checksum.
+
+The Gemma weights (about 19 GB) are downloaded by vLLM itself on the first start. If that takes longer than
+the launcher's 600 s wait, the server keeps starting; `--timeout` waits longer.
 
 ## Switch to it and back
 
@@ -19,12 +29,13 @@ into `~/.cache/aie-local-llm` and checks it against its recorded checksum.
 # 1. Stop the other services (every engine and hosted model of this project).
 bash docker/stop.sh
 
-# 2. Start it. Returns once the server answers on 127.0.0.1:8000, after about 8 to 9 minutes.
-uv run python -m app.aux_models up chat
+# 2. Start one. Returns once the server answers on 127.0.0.1:8000.
+uv run python -m app.aux_models up chat                        # gpt-oss-120b, about 8 to 9 minutes
+uv run python -m app.aux_models up chat --profile gemma-4-26b  # Gemma, about 4 minutes
 
 # ... use it ...
 
-# 3. Stop it.
+# 3. Stop it (either model).
 uv run python -m app.aux_models down chat
 
 # 4. Start the other services again, for example as in Tutorial 5.
@@ -36,7 +47,7 @@ Spark), and names the containers to stop. `up all` never starts it. The settings
 `config/aux-models.yaml`; `CHAT_GPU_MEMORY_UTILIZATION`, `CHAT_MAX_MODEL_LEN` (default 32,768) and
 `CHAT_PORT` override them. Do not start other services while it is running.
 
-## What a client sends
+## What a client sends to gpt-oss
 
 Call the server directly, at `http://127.0.0.1:8000/v1/chat/completions`. The gateway forwards only the
 messages, `temperature`, `max_tokens` and `stream`.
@@ -70,13 +81,31 @@ messages, `temperature`, `max_tokens` and `stream`.
 To reach the model through the gateway, set the `openai/gpt-oss-120b` entry in `config/engines.yaml` to
 `enabled: true` and the other `vllm` entries to `enabled: false`.
 
-## Checking and timing it
+## What a client sends to Gemma
+
+The same request shape, with `"model": "nvidia/Gemma-4-26B-A4B-NVFP4"`. Thinking is **off** unless a request
+turns it on:
+
+```json
+{"chat_template_kwargs": {"enable_thinking": true}}
+```
+
+- With thinking off, replies are short and fast, but a sum in several steps can come out wrong. Turn it on for
+  questions that need working out.
+- `reasoning_effort` only switches thinking on: `low`, `medium` and `high` give about the same length.
+- As with gpt-oss, the reasoning is returned in `message.reasoning` and counts towards `max_tokens`.
+
+## Checking and timing them
 
 ```bash
 uv run python bench/chat_check.py checks --model openai/gpt-oss-120b \
   --label gpt-oss-120b-checks --container aie-local-llm-vllm
 uv run python bench/chat_check.py perf --model openai/gpt-oss-120b \
   --label gpt-oss-120b-perf-1k --container aie-local-llm-vllm --prompt-tokens 1000
+
+# Gemma: thinking is a switch, so the JSON and repeatability checks run with it off and on.
+uv run python bench/chat_check.py checks --thinking-switch --model nvidia/Gemma-4-26B-A4B-NVFP4 \
+  --label gemma-4-26b-checks --container aie-local-llm-vllm-gemma-4-26b
 ```
 
 `checks` uses synthetic data and reports whether JSON-schema output holds with 1, 8 and 24 requests in
