@@ -2,7 +2,7 @@
 
 A local-model hosting gateway for this DGX Spark. It runs LLM inference via **vLLM**, **SGLang**,
 **LMCache**-accelerated vLLM, or the **llama.cpp** server (each in its own Docker container, exposing an
-OpenAI-compatible API), and re-exposes the active one as a single OpenAI-compatible
+OpenAI-compatible API), and re-exposes every running chat model behind a single OpenAI-compatible
 `/v1/chat/completions` endpoint — so it can be used as a drop-in local LLM provider for any application
 that already speaks the OpenAI API. Other models (an embedder, a reranker, a document-parsing model) can
 be hosted the same way, each in its own container on its own port; this repo only hosts them; a separate
@@ -35,232 +35,192 @@ client = OpenAI(base_url="http://<this-host>:9100/v1", api_key="not-needed")
 
 ## Architecture
 
-- **Engines** (`docker/`): vLLM, SGLang, LMCache-accelerated vLLM and llama.cpp each run as their own Docker
-  container. This app never runs GPU inference in-process — it's purely an HTTP client to whichever
-  engine is configured as `active` in `config/engines.yaml`.
-- **Gateway** (`app/`): FastAPI app. `app/services/engines/` talks to the active engine over the OpenAI
-  chat completions API. `app/services/chat/` wraps that for the gateway's own `/v1/chat/completions`.
-- **Other hosted models** (`docker/nemotron-*`): an embedder, a reranker and a document-parsing model,
-  each served as its own vLLM container — see "Hosting other models" below. This gateway doesn't call
-  them; a separate application does.
+- **Catalogue** (`config/models.yaml`): every model this repository can start or route to, with its image,
+  port, context length and memory needs.
+- **Launcher** (`app/aux_models/`): starts, checks and stops the model containers. Any mix of models may
+  run at once, as long as it fits in memory.
+- **Engines**: vLLM, SGLang, LMCache-accelerated vLLM and llama.cpp each run as their own Docker container.
+  This app never runs GPU inference in-process — it's purely an HTTP client to the engines.
+- **Gateway** (`app/`): FastAPI app. It routes each `/v1/chat/completions` request to the chat model the
+  request names (`app/services/engines/` and `app/services/chat/`) and reports what is running.
+- **Other hosted models**: embedders, rerankers and a document-parsing model, each served by its own vLLM
+  container — see "Hosting other models" below. This gateway doesn't call them; a separate application
+  does.
 - **UI** (`ui/`): a small Streamlit app for manually testing chat completions.
 
-See `config/engines.yaml` for all tunables.
-
-## Running an engine
+## Running models
 
 Set `HF_TOKEN` first so the engine's Hugging Face downloads are authenticated (higher rate limits,
 faster downloads, required for gated models). Copy `.env.example` to `.env` and fill in `HF_TOKEN`
 there (never export a token directly on the command line, where it would land in shell history);
-each `docker/*/run.sh` script loads the repo-root `.env` itself before launching its container:
+the launcher and the `docker/*/run.sh` scripts load the repo-root `.env` themselves:
 
 ```bash
 [ -f .env ] || cp .env.example .env   # keeps an existing .env
 # edit .env and set HF_TOKEN=hf_xxx  # https://huggingface.co/docs/hub/en/security-tokens
 ```
 
-Each script pulls/launches its container and prints a readiness check. `docker/vllm/run.sh` defaults to
-`Qwen/Qwen3.5-9B`, the model `config/engines.yaml` enables (about 19 GB, downloaded on the first start).
-For this model the script adds its reasoning parser and turns thinking off, so it answers directly
-([Tutorial 1](docs/tutorial-1-run-a-local-llm.md) shows how to turn it on). The vLLM+LMCache and SGLang scripts default to
-`Qwen/Qwen2.5-3B-Instruct`. Override with `VLLM_MODEL`/`SGLANG_MODEL`.
-Each example below runs the engine, polls its own stated health check until it answers, confirms the
-port is loopback-only, then stops it — copy-paste one at a time (`docker/stop.sh` is safe to call even if
-nothing is running, so you don't need to track what's up before moving to the next engine).
+```bash
+uv run python -m app.aux_models list                      # the models in config/models.yaml
+uv run python -m app.aux_models check qwen3.5-9b embed-8b # would these fit now?
+uv run python -m app.aux_models up qwen3.5-9b embed-8b    # start them, one after the other
+uv run python -m app.aux_models status                    # model, address, state, GPU memory
+uv run python -m app.aux_models down embed-8b             # or: down all
+bash docker/stop.sh                                       # the same as down all
+```
 
-**vLLM** (`127.0.0.1:8000`):
+`up` returns when each model answers. The first start of a model downloads its image and weights and
+compiles kernels, which can take several minutes; follow it with `docker logs -f aie-local-llm-<name>`.
+If it takes longer than `--timeout` (600 seconds), the container keeps starting:
+`uv run python -m app.aux_models wait <name>` resumes waiting.
+
+### Will it fit?
+
+Before every start the launcher works out how much memory is left:
+
+    free = available now − what running and loading models have yet to take − queued models − reserve
+
+A model that needs more than that is refused, with the ways out: the smallest set of models to stop, a
+lower `--memory` (in GiB) where the model has a known lower bound, or `--force` to start anyway.
+
+```text
+$ uv run python -m app.aux_models check qwen3.5-9b embed-8b parse
+available now                 114.8
+- still due                     0.0
+- queued                        0.0
+- reserve                       8.0
+= free for a new model        106.8
+
+qwen3.5-9b embed-8b parse need 78.4 GiB (64.9 GPU + 13.5 host): fits.
+```
+
+Models load one at a time: a second `up` waits for its turn (`--queue-timeout` sets for how long), then
+checks the memory again. The figures per model are in `config/models.yaml`; several are estimates, marked
+as such there. Some memory is only taken under load (see [Memory settings](#memory-settings)), so a model
+that fits is not a guarantee against running out.
+
+Other options of `up`: `--max-model-len` (longest request, in tokens), `--port`, `--model` (another
+checkpoint with the same kind of server), `--text-only` (embedder and reranker without image input) and
+`--no-wait`. A model that is not in the file needs `--memory`.
+
+### Chat engines
+
+Each script starts one default model on its own port, through the same launcher, and returns once it
+answers. All four can run at once if they fit.
+
+| Script | Default model (name in the catalogue) | Address |
+|---|---|---|
+| `docker/vllm/run.sh` | `Qwen/Qwen3.5-9B` (`qwen3.5-9b`) | `127.0.0.1:8000` |
+| `docker/vllm-lmcache/run.sh` | `Qwen/Qwen2.5-3B-Instruct` (`qwen2.5-3b-lmcache`) | `127.0.0.1:8001` |
+| `docker/sglang/run.sh` | `Qwen/Qwen2.5-3B-Instruct` (`qwen2.5-3b-sglang`) | `127.0.0.1:30000` |
+| `docker/llamacpp/run.sh` | Qwen3.8-27B, 8-bit GGUF (`qwen3.8-27b-gguf`) | `127.0.0.1:8002` |
 
 ```bash
 bash docker/vllm/run.sh
-start_time=$(date +%s)
-until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health | grep -q 200; do
-  echo "[$(( $(date +%s) - start_time ))s] Waiting for vLLM on 127.0.0.1:8000 (first start compiles" \
-    "kernels and captures CUDA graphs, can take several minutes; see detailed progress with:" \
-    "docker logs -f aie-local-llm-vllm)..."
-  sleep 5
-done
-echo "vLLM is healthy after $(( $(date +%s) - start_time ))s."
 docker ps --format '{{.Names}} {{.Ports}}'   # confirm 127.0.0.1:8000, not 0.0.0.0
 curl http://127.0.0.1:8000/v1/models
-```
-- Stop the system:
-```bash
 bash docker/stop.sh
 ```
 
-**vLLM + LMCache** (`127.0.0.1:8001`) — same image, with the LMCache KV-cache connector enabled:
+`qwen3.5-9b` (about 19 GB, downloaded on the first start) has its reasoning parser on and thinking off, so
+it answers directly ([Tutorial 1](docs/tutorial-1-run-a-local-llm.md) shows how to turn it on).
 
-```bash
-bash docker/vllm-lmcache/run.sh
-start_time=$(date +%s)
-until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8001/health | grep -q 200; do
-  echo "[$(( $(date +%s) - start_time ))s] Waiting for vLLM+LMCache on 127.0.0.1:8001 (first start" \
-    "compiles kernels and captures CUDA graphs, can take several minutes; see detailed progress with:" \
-    "docker logs -f aie-local-llm-vllm-lmcache)..."
-  sleep 5
-done
-echo "vLLM+LMCache is healthy after $(( $(date +%s) - start_time ))s."
-docker ps --format '{{.Names}} {{.Ports}}'   # confirm 127.0.0.1:8001, not 0.0.0.0
-curl http://127.0.0.1:8001/v1/models
-```
-- Stop the system:
-```bash
-bash docker/stop.sh
-```
+Each script accepts the launcher's options and environment variables for its model: for vLLM, `VLLM_MODEL`,
+`VLLM_PORT`, `VLLM_MAX_MODEL_LEN`, `VLLM_GPU_MEMORY_UTILIZATION`, `VLLM_IMAGE` and `VLLM_EXTRA_ARGS`; the
+others are listed at the top of their scripts.
 
-**SGLang** (`127.0.0.1:30000`):
-
-```bash
-bash docker/sglang/run.sh
-start_time=$(date +%s)
-until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:30000/health | grep -q 200; do
-  echo "[$(( $(date +%s) - start_time ))s] Waiting for SGLang on 127.0.0.1:30000 (first start compiles" \
-    "kernels and captures CUDA graphs, can take several minutes; see detailed progress with:" \
-    "docker logs -f aie-local-llm-sglang)..."
-  sleep 5
-done
-echo "SGLang is healthy after $(( $(date +%s) - start_time ))s."
-docker ps --format '{{.Names}} {{.Ports}}'   # confirm 127.0.0.1:30000, not 0.0.0.0
-curl http://127.0.0.1:30000/v1/models
-```
-- Stop the system:
-```bash
-bash docker/stop.sh
-```
-
-**llama.cpp** (`127.0.0.1:8002`) — serves a GGUF file instead of a Hugging Face model id, so download one
-first (a small model keeps this quick; swap in whatever `LLAMACPP_HF_REPO`/`LLAMACPP_HF_FILE` you actually
-want to run):
+llama.cpp serves a GGUF file instead of a Hugging Face model id, so download one first. A small one that is
+not in the catalogue needs its memory stated:
 
 ```bash
 uvx --from 'huggingface_hub[cli]' hf download Qwen/Qwen2.5-3B-Instruct-GGUF qwen2.5-3b-instruct-q4_k_m.gguf
 
 LLAMACPP_HF_REPO=Qwen/Qwen2.5-3B-Instruct-GGUF LLAMACPP_HF_FILE=qwen2.5-3b-instruct-q4_k_m.gguf \
-  bash docker/llamacpp/run.sh
-start_time=$(date +%s)
-until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8002/health | grep -q 200; do
-  echo "[$(( $(date +%s) - start_time ))s] Waiting for llama.cpp on 127.0.0.1:8002 (loading the GGUF" \
-    "into GPU memory; see detailed progress with: docker logs -f aie-local-llm-llamacpp)..."
-  sleep 5
-done
-echo "llama.cpp is healthy after $(( $(date +%s) - start_time ))s."
-docker ps --format '{{.Names}} {{.Ports}}'   # confirm 127.0.0.1:8002, not 0.0.0.0
-curl http://127.0.0.1:8002/v1/models
-```
-- Stop the system:
-```bash
-bash docker/stop.sh
+  bash docker/llamacpp/run.sh --memory 6
 ```
 
-### Running via Compose profiles
+Larger chat models (`gpt-oss-120b`, `gemma-4-26b`, `qwen3.8-27b`, `qwen3.8-27b-long`) have their own ports
+and are started by name; see [Larger chat models](docs/large-chat-model.md).
 
-vLLM, vLLM+LMCache and SGLang can each be run as a Compose profile instead of their `run.sh` script;
-pick the engine with `--profile`:
+Every image is pinned to an exact tag and digest in `config/models.yaml`, so measurements are
+reproducible; override the `*_IMAGE` variable to try another build.
+
+### Using Docker directly
+
+`--dry-run` prints the `docker run` command for a model without starting it (the memory check goes to
+standard error, so the output can be piped or pasted):
 
 ```bash
-cd docker
-docker compose --profile vllm up            # vLLM,         127.0.0.1:8000
-docker compose --profile vllm-lmcache up    # vLLM+LMCache, 127.0.0.1:8001
-docker compose --profile sglang up          # SGLang,       127.0.0.1:30000
+uv run python -m app.aux_models up qwen3.5-9b --dry-run
 ```
 
-llama.cpp has no Compose profile: it needs a GGUF file already resolved from the Hugging Face cache
-before it can start (see the `docker/llamacpp/run.sh` example above, which checks for the file and
-tells you how to download it), so run it with that script directly.
-
-Pass your own user/group IDs so files written to the shared cache stay owned by you, same as the
-scripts: `UID=$(id -u) GID=$(id -g) docker compose --profile vllm up`. Unlike `run.sh` (which starts
-the container detached), `docker compose up` runs in the foreground — stop it with Ctrl-C, then
+The command does only the start. It skips the memory check, the queue and the preparation that `up` does:
+pulling the image, generating the reranker's chat template, and downloading the parser's draft model or the
+extra files some models need. So start such a model with `up` once before running its command by hand.
+Before running it:
 
 ```bash
-docker compose --profile vllm down          # vLLM,
-docker compose --profile vllm-lmcache down  # vLLM+LMCache,
-docker compose --profile sglang down        # SGLang,
+set -a; . ./.env; set +a    # the command passes HF_TOKEN by name, from your shell
+mkdir -p ~/.cache/huggingface ~/.cache/aie-local-llm   # or Docker creates them as root
 ```
-to remove the container.
 
-Only one engine needs to be running at a time; set `active` in `config/engines.yaml` to match, or edit
-`base_url`/`model`/`enabled` for any entry.
-
-Every image is pinned to an exact tag and digest in its script (`VLLM_IMAGE`, `SGLANG_IMAGE`,
-`LLAMACPP_IMAGE`, ...), so measurements are reproducible; override the variable to try another build.
-Ports, context length and memory settings are environment variables too; see the top of each script.
+The printed command labels the container, so `status`, `check` and `down` see it like any other. It runs
+with `--rm`: `docker stop aie-local-llm-<name>` also removes it, so to start it again, run the command
+again. `docker logs -f aie-local-llm-<name>` follows its log.
 
 ### Memory settings
 
-DGX Spark's CPU and GPU share one memory pool, so `--gpu-memory-utilization` (vLLM) and
-`--mem-fraction-static` (SGLang) are fractions of the **whole machine's** memory, not of a separate GPU.
-The vLLM script defaults to `0.3` and the SGLang and LMCache scripts to `0.4`, which leaves room for other
-services; raise it only when nothing else needs the memory. llama.cpp allocates its KV cache up front from
-`LLAMACPP_CTX_SIZE`. Note that `docker stats` does not show memory a container allocates on the GPU, and `nvidia-smi --query-gpu=memory.total` reports
-`N/A` on this unified-memory hardware. For how much a specific running container is using,
+DGX Spark's CPU and GPU share one memory pool. `config/models.yaml` states each model's need in GiB
+(`gpu_gib`, `host_gib`), and the launcher turns `gpu_gib` into vLLM's `--gpu-memory-utilization` or
+SGLang's `--mem-fraction-static`, a fraction of the **whole machine's** memory. Change it for one start
+with `--memory GIB` or the `*_GPU_MEMORY_UTILIZATION` variable. llama.cpp allocates its KV cache up front,
+from its context length.
+
+The fraction sizes the KV cache; it is not a cap on everything a server takes. The embedders and rerankers
+have no KV cache, and their memory grows with the requests they get (see
+[Tutorial 5](docs/tutorial-5-run-everything-together.md#2-check-the-real-memory-budget)).
+
+Note that `docker stats` does not show memory a container allocates on the GPU, and counts the page cache of
+the weight files the container has read, which is still available to others. Also,
+`nvidia-smi --query-gpu=memory.total` reports `N/A` on this unified-memory hardware. For how much a
+specific running container is using,
 `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv` attributes usage per
-process. For the box's real total/used at a glance (including non-GPU usage), read `/proc/meminfo`
-directly:
+process (`status` does this per model). For the box's real total/used at a glance (including non-GPU
+usage), read `/proc/meminfo` directly:
 
 ```bash
 watch -n1 "awk '/MemTotal/{t=\$2}/MemAvailable/{a=\$2}END{printf \"Used: %.1f GB / %.1f GB\n\",(t-a)/1048576,t/1048576}' /proc/meminfo"
 ```
 
-The same applies to any other model hosted this way — see "Hosting other models" below.
-
 ### Hosting other models
 
-Three more models (an embedder, a reranker, a document parser) each run as their own vLLM container on
-their own loopback port, independent of the chat engine and of each other. Nothing in this gateway calls
-them; call their endpoints directly from whatever application needs them.
+Embedders, rerankers and a document parser each run as their own vLLM container on their own loopback
+port. Nothing in this gateway calls them; call their endpoints directly from whatever application needs
+them.
 
 ```bash
-uv run python -m app.aux_models up embed                    # or rerank, parse, all
-uv run python -m app.aux_models up embed --profile quality  # another checkpoint
-uv run python -m app.aux_models status                      # model, address, state, GPU memory
-uv run python -m app.aux_models down all                    # stops only what this tool started
-uv run python -m app.aux_models profiles
+uv run python -m app.aux_models up embed-8b rerank-8b parse   # 127.0.0.1:8010, 8011, 8012
+uv run python -m app.aux_models up embed-8b-nvfp4             # another checkpoint, on 8013
+uv run python -m app.aux_models down all
 ```
 
-`up` returns when the service answers. Images, checkpoints, pinned revisions, ports and memory fractions
-are in `config/aux-models.yaml`; `docker/nemotron-{embed,rerank,parse}/run.sh` start the same services
-and still accept the `NEMOTRON_*` variables. See [Auxiliary services](docs/aux-services.md) for what a
-client must send.
-Each has its own tutorial with a worked request/response:
+`docker/nemotron-{embed,rerank,parse}/run.sh` start `embed-8b`, `rerank-8b` and `parse`, and accept the
+`NEMOTRON_*` variables. See [Auxiliary services](docs/aux-services.md) for what a client must send. Each
+has its own tutorial with a worked request/response:
 [embedder](docs/tutorial-2-embedding-model.md), [reranker](docs/tutorial-3-reranking-model.md),
 [parser](docs/tutorial-4-document-parsing-model.md). The embedder and reranker also come as smaller and
 4-bit checkpoints, compared in [Benchmarking](docs/benchmarking.md#smaller-and-quantized-checkpoints).
 
-The same launcher starts a chat model that runs alone: `openai/gpt-oss-120b`, the lighter
-`nvidia/Gemma-4-26B-A4B-NVFP4`, or `nvidia/Qwen3.8-27B-NVFP4` for long prompts. Stop the other services
-first; `up all` leaves it out. See
-[Chat models that run alone](docs/large-chat-model.md).
-
-```bash
-bash docker/stop.sh                          # stop the other services
-uv run python -m app.aux_models up chat      # gpt-oss-120b; first start downloads 65 GB
-uv run python -m app.aux_models up chat --profile gemma-4-26b   # or Gemma, about 19 GB
-uv run python -m app.aux_models up chat --profile qwen3.8-27b   # or Qwen3.8, about 22 GB
-uv run python -m app.aux_models down chat
-```
-
-Watch `--gpu-memory-utilization` when serving a small model this way: it's a fraction of this machine's
-*entire* unified memory pool, not of the model's own footprint, so a value that's reasonable for a
-large model can reserve a KV-cache budget many times a small model's own weight size. Tune it down
-(`docker/nemotron-parse/run.sh`'s default is much lower than the chat-engine scripts') and check the
-actual result with `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv` rather
-than assuming the flag's fraction maps linearly to a model's size. The fraction only sizes the KV cache: the
-embedder and reranker have none, so it does not limit their memory (see
-[Tutorial 5](docs/tutorial-5-run-everything-together.md#2-check-the-real-memory-budget)).
-
 ### Running engines safely
 
-- Every script and Compose profile publishes its port on `127.0.0.1` only. Docker's daemon-wide default
-  bind address does not apply to the networks Compose creates, so a mapping without a host address would
-  publish on all interfaces. After starting anything, check
-  `docker ps --format '{{.Names}} {{.Ports}}'` for `0.0.0.0` or `[::]`.
+- Every container publishes its port on `127.0.0.1` only, and `up` stops one that is published more widely.
+  After starting anything by hand, check `docker ps --format '{{.Names}} {{.Ports}}'` for `0.0.0.0` or
+  `[::]`.
 - `HF_TOKEN` is passed to containers by name (`-e HF_TOKEN`), so its value does not appear in the
   `docker run` command line.
 - Engines run as your user (`--user $(id -u):$(id -g)`), not root, so files they write to the shared
   Hugging Face cache stay owned by you. The cache is mounted at `/hf-cache` (`HF_HOME`), and `HOME=/tmp`
-  gives compile and JIT caches a writable place. With Compose, pass your IDs:
-  `UID=$(id -u) GID=$(id -g) docker compose --profile vllm up` (the default is 1000:1000).
+  gives compile and JIT caches a writable place.
 - If earlier root-run containers left root-owned files in the cache, engines log harmless "Permission
   denied ... tree cache" warnings; fix ownership once with
   `sudo chown -R "$(id -u):$(id -g)" ~/.cache/huggingface`.
@@ -276,12 +236,17 @@ Any free port works (check with `ss -ltn`); the examples use 9100 because 9000 i
 local services (for example, ClickHouse's native protocol). uvicorn binds `127.0.0.1` by default.
 
 ```bash
-curl http://127.0.0.1:9100/health
-curl http://127.0.0.1:9100/v1/models
+curl http://127.0.0.1:9100/health         # every running model, by role
+curl http://127.0.0.1:9100/health/chat    # one role: chat, embed, rerank or parse; 503 if none runs
+curl http://127.0.0.1:9100/v1/models      # the chat models that answer now
 curl -X POST http://127.0.0.1:9100/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model": "Qwen/Qwen3.5-9B", "messages": [{"role": "user", "content": "hi"}]}'
 ```
+
+A request's `model` is a model id or a name from the catalogue (`qwen3.5-9b`), which tells apart two
+entries serving the same model. A model that is in the catalogue but not running gets a 503 that names the
+command to start it. To route to a server run elsewhere, add an entry with `base_url` and no runtime.
 
 ## Running the UI
 
@@ -318,8 +283,8 @@ bash docker/stop.sh
 ```
 
 This restricts `--tests` to the three that pass against the quickstart's default launch settings.
-`prefill`'s default `--prefill-lengths` (8192, 32768) exceed `docker/vllm/run.sh`'s default
-`VLLM_MAX_MODEL_LEN=4096`, and `tools` needs the engine started with `--enable-auto-tool-choice` and a
+`prefill`'s longest default `--prefill-lengths` (32768) does not fit the default context of 32,768 tokens
+together with a reply, and `tools` needs the engine started with `--enable-auto-tool-choice` and a
 `--tool-call-parser` for the model (via `VLLM_EXTRA_ARGS`); see
 [docs/benchmarking.md](docs/benchmarking.md)'s workflow for a real run with all five tests.
 

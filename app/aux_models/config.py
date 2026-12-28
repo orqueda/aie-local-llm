@@ -1,4 +1,4 @@
-"""``config/aux-models.yaml``, and how a profile and environment variables turn into one server."""
+"""How a catalogue entry, command-line options and environment variables turn into one server."""
 
 from __future__ import annotations
 
@@ -6,200 +6,209 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from app.core.catalogue import CacheFile, Catalogue, FlagValue, ModelEntry, merge
 
-from app.core.config import load_yaml
-
-FlagValue = bool | int | float | str | list[int | str] | dict[str, Any] | None
+CONTAINER_PREFIX = "aie-local-llm-"
 
 _RANGE = re.compile(r"^(\d+)\.\.(\d+)\.\.(\d+)$")
-
-
-class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class CacheFile(_Strict):
-    """A file the server needs, downloaded once into ``cache_dir`` and checked."""
-
-    path: str
-    url: str = Field(pattern="^https://")
-    sha256: str = Field(pattern="^[0-9a-f]{64}$")
-
-    @field_validator("path")
-    @classmethod
-    def _inside_cache(cls, path: str) -> str:
-        if path.startswith("/") or ".." in path.split("/"):
-            raise ValueError(f"path must stay inside the cache directory: {path}")
-        return path
-
-
-class Profile(_Strict):
-    description: str
-    model: str
-    revision: str | None = None
-    flags: dict[str, FlagValue] = Field(default_factory=dict)
-    env: dict[str, str] = Field(default_factory=dict)
-    files: list[CacheFile] = Field(default_factory=list)
-    skip_files: list[str] = Field(default_factory=list)
-    """Repository paths not to download. The launcher then fetches the rest itself and starts the
-    server offline, so the server cannot fetch them either."""
-
-
-class Service(_Strict):
-    kind: Literal["embeddings", "classify", "chat"]
-    container: str
-    port: int = Field(gt=0, lt=65536)
-    image: str
-    max_model_len: int = Field(gt=0)
-    gpu_memory_utilization: float = Field(gt=0, le=1)
-    max_num_seqs: int | None = Field(default=None, gt=0)
-    draft_tokens: int = Field(default=0, ge=0, le=32)
-    chat_template: bool = False
-    flags: dict[str, FlagValue] = Field(default_factory=dict)
-    text_only_flags: dict[str, FlagValue] | None = None
-    exclusive: bool = False
-    """Runs alone: left out of ``up all``, and started only with enough memory free."""
-    env_prefix: str | None = None
-    """Prefix of the override variables; ``NEMOTRON_<SERVICE>_`` if unset."""
-    profile: str
-    profiles: dict[str, Profile]
-
-    @field_validator("image")
-    @classmethod
-    def _pinned(cls, image: str) -> str:
-        if "@sha256:" not in image:
-            raise ValueError(f"image must be pinned by digest: {image}")
-        return image
-
-    @model_validator(mode="after")
-    def _default_profile_exists(self) -> Self:
-        if self.profile not in self.profiles:
-            raise ValueError(f"default profile {self.profile!r} is not one of the profiles")
-        return self
-
-
-class AuxConfig(_Strict):
-    cache_dir: str | None = None
-    services: dict[str, Service]
-
-
-def load_config() -> AuxConfig:
-    return AuxConfig.model_validate(load_yaml("aux-models"))
 
 
 @dataclass(frozen=True)
 class Server:
     """Everything needed to start one container."""
 
-    service: str
-    profile: str
+    name: str
     description: str
-    container: str
+    role: str
+    kind: str
+    runtime: str
     port: int
     image: str
     model: str
+    served_model: str
     revision: str | None
-    max_model_len: str
-    gpu_memory_utilization: str
-    max_num_seqs: int | None
-    draft_tokens: int
-    chat_template: bool
-    flags: dict[str, FlagValue]
-    extra_args: list[str]
-    ignored: tuple[str, ...] = ()
-    """Variables that were set but lost to a named profile."""
-    exclusive: bool = False
+    max_model_len: int
+    gpu_gib: float | None
+    """``None`` until the launcher works it out from ``gpu_memory_utilization``."""
+    host_gib: float
+    min_gpu_gib: float | None = None
+    gpu_memory_utilization: str | None = None
+    """``None`` until the launcher works it out from ``gpu_gib``, unless a variable gave it."""
+    max_num_seqs: int | None = None
+    draft_tokens: int = 0
+    chat_template: bool = False
+    flags: dict[str, FlagValue] = field(default_factory=dict)
+    extra_args: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
     files: tuple[CacheFile, ...] = ()
     skip_files: tuple[str, ...] = ()
+    entrypoint: str | None = None
+    command: tuple[str, ...] = ()
+    gguf: str | None = None
+    ignored: tuple[str, ...] = ()
+    """Variables that were set but lost to a named model."""
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def container(self) -> str:
+        return CONTAINER_PREFIX + self.name
 
 
-def env_prefix(service: str) -> str:
-    return f"NEMOTRON_{service.upper()}_"
+@dataclass(frozen=True)
+class Options:
+    """What the command line adds to an entry."""
+
+    port: int | None = None
+    memory_gib: float | None = None
+    max_model_len: int | None = None
+    model: str | None = None
+    text_only: bool = False
+
+
+def _slug(model: str) -> str:
+    return re.sub(r"[^a-z0-9_.-]+", "-", model.rsplit("/", 1)[-1].lower()).strip("-.") or "model"
 
 
 def resolve(
-    config: AuxConfig,
-    service: str,
-    profile: str | None = None,
+    catalogue: Catalogue,
+    name: str,
     *,
-    port: int | None = None,
-    text_only: bool = False,
+    options: Options | None = None,
     env: Mapping[str, str] | None = None,
+    env_prefix: str | None = None,
+    named: bool = True,
 ) -> Server:
-    """One service's server settings.
+    """One model's server settings.
 
-    The variables below start with the service's ``env_prefix`` where it has one (``CHAT_``).
-    ``NEMOTRON_<SERVICE>_{IMAGE,PORT,MAX_MODEL_LEN,GPU_MEMORY_UTILIZATION,EXTRA_ARGS}`` and
-    ``NEMOTRON_PARSE_DRAFT_TOKENS`` override the file, with or without a named ``profile``. The
-    ``port`` argument overrides ``_PORT``. The model and its revision are decided as follows.
+    The variables below start with the entry's ``env_prefix``, or with ``env_prefix`` if given.
+    ``<PREFIX>{IMAGE,PORT,MAX_MODEL_LEN,GPU_MEMORY_UTILIZATION,EXTRA_ARGS,DRAFT_TOKENS}`` override
+    the file; an option wins over its variable.
 
-    With ``profile``: that profile's model and revision. ``NEMOTRON_<SERVICE>_MODEL`` and
-    ``_REVISION`` are ignored, and the ones that were set are returned in ``Server.ignored``.
-
-    Without it: a ``_MODEL`` that a profile lists selects that profile; an unlisted one runs with
-    the default profile's container name but none of its flags or its revision. ``_REVISION``
-    applies.
+    With ``named`` (the user asked for this entry), ``<PREFIX>MODEL`` and ``_REVISION`` are ignored
+    and reported in ``Server.ignored``. Otherwise ``name`` is only a default: a ``_MODEL`` that an
+    entry of the same template lists selects that entry, and any other model runs with the
+    template's settings, none of the entry's flags or revision, and needs its memory stated.
     """
-    if service not in config.services:
-        raise ValueError(f"no service {service!r}; known: {', '.join(config.services)}")
-    spec = config.services[service]
+    options = options or Options()
     values = env or {}
-    prefix = spec.env_prefix or env_prefix(service)
+    entry = catalogue.get(name)
+    if not entry.launchable:
+        raise ValueError(f"{name} is run elsewhere and is not started from here")
+    prefix = env_prefix or entry.env_prefix
 
-    def get(name: str) -> str | None:
-        return values.get(prefix + name) or None
+    def get(key: str) -> str | None:
+        return (values.get(prefix + key) or None) if prefix else None
 
-    ignored = tuple(prefix + key for key in ("MODEL", "REVISION") if profile and get(key))
-    model = None if profile else get("MODEL")
-    revision = None if profile else get("REVISION")
-    listed = next((n for n, p in spec.profiles.items() if p.model == model), None)
-    name = profile or listed or spec.profile
-    if name not in spec.profiles:
-        raise ValueError(f"{service} has no profile {name!r}; known: {', '.join(spec.profiles)}")
-    chosen = spec.profiles[name]
-    model = model or chosen.model
-    own = model == chosen.model  # another model takes neither this profile's flags nor its revision
+    keys = ("MODEL", "REVISION", "GGUF")
+    ignored = tuple(f"{prefix}{key}" for key in keys if named and get(key))
+    model = options.model or (None if named else get("MODEL"))
+    revision = None if named else get("REVISION")
+    gguf = None if named else get("GGUF")
 
-    flags = dict(spec.flags)
-    if own:
-        flags |= chosen.flags
-    if text_only:
-        if spec.text_only_flags is None:
-            raise ValueError(f"{service} has no text-only mode")
-        flags |= spec.text_only_flags
+    adhoc = False
+    if (model and model != entry.model) or (gguf and gguf != entry.gguf):
+        model = model or entry.model
+        listed = next(
+            (
+                n
+                for n, e in catalogue.models.items()
+                if e.extends == entry.extends and e.model == model and e.gguf == (gguf or e.gguf)
+            ),
+            None,
+        )
+        if listed:
+            name, entry = listed, catalogue.models[listed]
+        else:
+            adhoc = True
 
-    draft = str(spec.draft_tokens)
-    if spec.draft_tokens or service == "parse":
+    flag_override = get("GPU_MEMORY_UTILIZATION")
+    memory = entry.memory
+    assert memory is not None  # launchable entries have it
+    if adhoc:
+        if not entry.extends:
+            raise ValueError(f"{name} has no template; add {model} to config/models.yaml")
+        if options.memory_gib is None and not flag_override:
+            raise ValueError(
+                f"{model} is not in config/models.yaml: give its memory with --memory GIB"
+                + (f" or {prefix}GPU_MEMORY_UTILIZATION" if prefix else "")
+            )
+        template = catalogue.templates[entry.extends]
+        entry = ModelEntry.model_validate(
+            merge(
+                template,
+                {
+                    "extends": entry.extends,
+                    "description": f"{model}, not a listed model",
+                    "model": model,
+                    "port": entry.port,
+                    "gguf": gguf or entry.gguf,
+                    "memory": memory.model_dump(exclude={"min_gpu_gib"}),
+                },
+            )
+        )
+        name = _slug(model or entry.model)
+        memory = entry.memory
+        assert memory is not None
+
+    flags = dict(entry.flags)
+    if options.text_only:
+        if entry.text_only_flags is None:
+            raise ValueError(f"{name} has no text-only mode")
+        flags |= entry.text_only_flags
+
+    draft = str(entry.draft_tokens)
+    if entry.draft_tokens or entry.role == "parse":
         draft = get("DRAFT_TOKENS") or draft
         if not (draft.isdecimal() and int(draft) <= 32):
             raise ValueError(f"{prefix}DRAFT_TOKENS must be a number from 0 to 32, got {draft!r}")
 
+    gpu_gib: float | None = options.memory_gib
+    if gpu_gib is not None:
+        flag_override = None
+    elif not flag_override:
+        gpu_gib = memory.gpu_gib
+
+    max_model_len = options.max_model_len or int(get("MAX_MODEL_LEN") or 0) or entry.max_model_len
+    assert max_model_len and entry.image and entry.runtime and entry.port
+    warnings = []
+    if max_model_len > (entry.max_model_len or 0):
+        warnings.append(
+            f"{name}: the memory figures are for {entry.max_model_len} tokens, not {max_model_len}"
+        )
+    if gpu_gib is not None and memory.min_gpu_gib and gpu_gib < memory.min_gpu_gib:
+        warnings.append(f"{name}: below {memory.min_gpu_gib:g} GiB it may not start")
+
     return Server(
-        service=service,
-        profile=name,
-        description=chosen.description if own else f"{model}, not a listed profile",
-        container=spec.container if name == spec.profile else f"{spec.container}-{name}",
-        port=port or int(get("PORT") or spec.port),
-        image=get("IMAGE") or spec.image,
-        model=model,
-        revision=revision or (chosen.revision if own else None),
-        max_model_len=get("MAX_MODEL_LEN") or str(spec.max_model_len),
-        gpu_memory_utilization=get("GPU_MEMORY_UTILIZATION") or str(spec.gpu_memory_utilization),
-        max_num_seqs=spec.max_num_seqs,
+        name=name,
+        description=entry.description,
+        role=entry.role,
+        kind=entry.kind,
+        runtime=entry.runtime,
+        port=options.port or int(get("PORT") or entry.port),
+        image=get("IMAGE") or entry.image,
+        model=entry.model,
+        served_model=entry.served_model,
+        revision=revision or entry.revision,
+        max_model_len=max_model_len,
+        gpu_gib=gpu_gib,
+        host_gib=memory.host_gib,
+        min_gpu_gib=memory.min_gpu_gib,
+        gpu_memory_utilization=flag_override,
+        max_num_seqs=entry.max_num_seqs,
         draft_tokens=int(draft),
-        chat_template=spec.chat_template,
+        chat_template=entry.chat_template,
         flags=flags,
         # Split on whitespace only, so that JSON values keep their quotes.
         extra_args=(get("EXTRA_ARGS") or "").split(),
+        env={key: values.get(key) or value for key, value in entry.env.items()},
+        files=tuple(entry.files),
+        skip_files=tuple(entry.skip_files),
+        entrypoint=entry.entrypoint,
+        command=tuple(entry.command),
+        gguf=entry.gguf,
         ignored=ignored,
-        exclusive=spec.exclusive,
-        env=chosen.env if own else {},
-        files=tuple(chosen.files) if own else (),
-        skip_files=tuple(chosen.skip_files) if own else (),
+        warnings=tuple(warnings),
     )
 
 

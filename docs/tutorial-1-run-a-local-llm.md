@@ -5,7 +5,7 @@ This walks through serving a single local model — [`Qwen/Qwen3.5-9B`](https://
 from zero to a working local LLM endpoint.
 
 Qwen3.5-9B is a good first model for this box: 9B parameters, comfortably inside this DGX Spark's 128GB
-of unified memory, and small enough to load in a couple of minutes.
+of unified memory, and small enough to load in a few minutes.
 
 ## 0. Prerequisites
 
@@ -30,13 +30,12 @@ container automatically — no need to export it in your shell.
 
 ## 1. Launch vLLM with this model
 
-`Qwen/Qwen3.5-9B` is the script's default model. It is a *reasoning* model: left to itself it writes a
-chain-of-thought before every answer, even for something like "12\*17". For it the script therefore adds
-`--reasoning-parser qwen3`, which keeps the thinking apart from the answer, and
+`Qwen/Qwen3.5-9B` is the script's default model, `qwen3.5-9b` in `config/models.yaml`. It is a *reasoning*
+model: left to itself it writes a chain-of-thought before every answer, even for something like "12\*17".
+Its entry therefore sets `--reasoning-parser qwen3`, which keeps the thinking apart from the answer, and
 `--default-chat-template-kwargs '{"enable_thinking":false}'`, which skips the chain-of-thought for quick,
 direct answers (the model's own documented switch, see
-[Qwen's vLLM deployment guide](https://qwen.readthedocs.io/en/latest/deployment/vllm.html)). Other models
-get neither flag.
+[Qwen's vLLM deployment guide](https://qwen.readthedocs.io/en/latest/deployment/vllm.html)).
 
 ```bash
 cd aie-local-llm
@@ -53,37 +52,25 @@ Each request then takes longer and needs a larger `max_tokens`. vLLM logs a "dup
 your value. The reasoning comes back in the response's `reasoning` field, so `content` holds only the final
 answer. (This gateway doesn't pass `reasoning` on.)
 
-The first run downloads the model to `~/.cache/huggingface` (several GB) — expect this step to take a
-few minutes depending on your network. Wait for it to come up:
+Before starting, the script checks that the model fits in free memory, and refuses if it does not. The
+first run downloads the model to `~/.cache/huggingface` (several GB) — expect this step to take a few
+minutes depending on your network. The script returns when the server answers. If that takes longer than
+10 minutes, the server keeps starting; this waits for it:
 
 ```bash
-until curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/health | grep -q 200; do
-  sleep 3
-done
-echo "vLLM is ready"
+uv run python -m app.aux_models wait qwen3.5-9b
 ```
 
 If it doesn't come up, check the logs:
 
 ```bash
-docker logs aie-local-llm-vllm
+docker logs aie-local-llm-qwen3.5-9b
 ```
 
-## 2. Point the gateway at it
+## 2. Start the gateway
 
-Edit `config/engines.yaml` so the `vllm` entry's `model` matches what you launched:
-
-```yaml
-active: vllm
-
-engines:
-  - name: vllm
-    base_url: http://127.0.0.1:8000/v1
-    model: Qwen/Qwen3.5-9B
-    enabled: true
-```
-
-## 3. Start the gateway
+The gateway reads the same `config/models.yaml` and finds which of its models are running, so there is
+nothing to configure.
 
 ```bash
 uv sync
@@ -92,13 +79,14 @@ uv run uvicorn app.main:app --port 9100
 
 ```bash
 curl http://127.0.0.1:9100/health
-# {"status":"ok","active_engine":"vllm","model":"Qwen/Qwen3.5-9B"}
+# {"status":"ok","chat":[{"name":"qwen3.5-9b","model":"Qwen/Qwen3.5-9B","url":"http://127.0.0.1:8000/v1"}],
+#  "embed":[],"rerank":[],"parse":[]}
 
 curl http://127.0.0.1:9100/v1/models
 # {"object":"list","data":[{"id":"Qwen/Qwen3.5-9B", ...}]}
 ```
 
-## 4. Ask it something
+## 3. Ask it something
 
 With thinking disabled (step 1), this should answer directly and quickly:
 
@@ -126,7 +114,7 @@ This should return `"204"` in well under a second, with `"finish_reason": "stop"
 Or point any OpenAI-client-compatible application at `http://<this-host>:9100/v1` — this is the whole
 point of the gateway being OpenAI-compatible.
 
-## 5. (Optional) try the UI
+## 4. (Optional) try the UI
 
 ```bash
 uv sync --extra ui
@@ -135,7 +123,7 @@ uv run streamlit run ui/app.py --server.port 8502
 
 Open `http://localhost:8502`, pick the model, and chat.
 
-## 6. Clean up
+## 5. Clean up
 
 ```bash
 bash docker/stop.sh
@@ -165,15 +153,17 @@ find . -path ./.venv -prune -o \
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `docker logs` shows a CUDA OOM during model load | Another engine container is still running and holding GPU memory | `docker ps` / `bash docker/stop.sh`, then retry |
-| vLLM fails to recognize the model's architecture | Pinned vLLM image predates this model | Pull a newer `vllm/vllm-openai` tag and update `docker/vllm/run.sh` |
-| `/health` never returns 200 | Model still downloading/loading | `docker logs -f aie-local-llm-vllm` and wait; a 9B model typically takes 1-3 minutes to load once downloaded |
-| Gateway's `/v1/chat/completions` returns 502 | `config/engines.yaml`'s `model` doesn't match what vLLM was launched with, or the container isn't up | Confirm with `curl http://localhost:8000/v1/models` directly against vLLM |
-| Gateway returns `{"detail":"The requested model/engine is not configured."}` | Step 2 was skipped (or the request's `"model"` doesn't match): `config/engines.yaml`'s active `vllm` entry still has its previous `model` value, not what you launched | Edit `config/engines.yaml` (step 2) to match, then restart the gateway; `curl http://127.0.0.1:9100/v1/models` should report the model you launched |
+| The script says `not started` ... `does not fit` | Other models or programs hold the memory | `uv run python -m app.aux_models check qwen3.5-9b` shows the figures; stop something, or pass `--memory GIB` |
+| `docker logs` shows a CUDA OOM during model load | Something else took memory after the check, or `--force` was used | `uv run python -m app.aux_models status` / `bash docker/stop.sh`, then retry |
+| vLLM fails to recognize the model's architecture | Pinned vLLM image predates this model | Pull a newer `vllm/vllm-openai` tag and update the image in `config/models.yaml` |
+| `/health` of the server never returns 200 | Model still downloading/loading | `docker logs -f aie-local-llm-qwen3.5-9b` and wait; this model takes about 3 to 4 minutes to load once downloaded |
+| Gateway returns 503, `The model is not running...` | The container is not up, or still loading | Start it with the command in the message; `uv run python -m app.aux_models status` shows its state |
+| Gateway returns 502 | The model server failed the request | `docker logs aie-local-llm-qwen3.5-9b` |
+| Gateway returns `{"detail":"The requested model/engine is not configured."}` | The request's `"model"` is neither a model id nor a name in `config/models.yaml` | Send `Qwen/Qwen3.5-9B` or `qwen3.5-9b`; `curl http://127.0.0.1:9100/v1/models` lists what is running |
 | `docker logs` shows "sending unauthenticated requests to the HF Hub" | `HF_TOKEN` isn't set in `.env` | Set it in `.env` (see step 0), then `bash docker/stop.sh` and relaunch |
 | Answer is slow or cut off before it starts | Thinking is on (`VLLM_EXTRA_ARGS`, or another reasoning model) | Relaunch without the override (step 1), or raise `max_tokens` |
-| Answer is truncated or ends with garbled text (e.g. a stray `cw` near `</think>`) | A Qwen3 model other than the default was launched without `--reasoning-parser qwen3`, so vLLM can't split thinking from the answer | Relaunch with `VLLM_EXTRA_ARGS` including `--reasoning-parser qwen3` |
-| `"finish_reason": "length"` and the answer stops mid-sentence, but there's no `<think>` tag anywhere | Thinking is correctly disabled, but Qwen3.5-9B still explains its reasoning in the final answer and ran out of `max_tokens` | Not a thinking leak — either raise `max_tokens` (~200 for simple arithmetic) or ask for a direct answer in the prompt, as in step 4 |
+| Answer is truncated or ends with garbled text (e.g. a stray `cw` near `</think>`) | A Qwen3 model that is not in `config/models.yaml` was launched without `--reasoning-parser qwen3`, so vLLM can't split thinking from the answer | Relaunch with `VLLM_EXTRA_ARGS` including `--reasoning-parser qwen3` |
+| `"finish_reason": "length"` and the answer stops mid-sentence, but there's no `<think>` tag anywhere | Thinking is correctly disabled, but Qwen3.5-9B still explains its reasoning in the final answer and ran out of `max_tokens` | Not a thinking leak — either raise `max_tokens` (~200 for simple arithmetic) or ask for a direct answer in the prompt, as in step 3 |
 | `docker logs` shows repeated warnings like `Attempted to load weight layers.N.linear_attn.norm.weight with dtype torch.float32 into parameter with dtype torch.bfloat16` | Harmless: this checkpoint stores a handful of normalization weights (in its linear-attention blocks) in fp32 for numerical stability, same as several other hybrid-attention models; vLLM downcasts them to match `--dtype bfloat16` | Nothing to fix — it's not a quantization fallback and doesn't affect the rest of the model, which loads as bf16 throughout |
 
 ## Next step

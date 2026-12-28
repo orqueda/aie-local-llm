@@ -33,8 +33,8 @@ class ChatService:
     def stream(
         self, model: str, messages: list[ChatMessage], **params: Any
     ) -> Iterator[TextDelta | StreamEnd]:
-        engine = self._registry.resolve(model)
-        yield from engine.stream_chat(messages, **params)
+        """The model is looked up now, not at the first chunk, so that a failure has a status."""
+        return self._registry.resolve(model).stream_chat(messages, **params)
 
 
 def new_completion_id() -> str:

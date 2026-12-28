@@ -1,14 +1,18 @@
-"""Start, watch and stop the hosted model containers.
+"""Start, watch and stop the model containers.
 
-Every container started here carries the label ``aie-local-llm.aux``; ``down`` stops only those.
-Ports are published on 127.0.0.1 only, and ``HF_TOKEN`` is passed by name.
+Every container started here carries labels, ``aie-local-llm.name`` among them, with the memory it
+was planned with. Ports are published on 127.0.0.1 only, and ``HF_TOKEN`` is passed by name.
+
+Before a start the launcher checks that the model fits, and only one model loads at a time.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import getpass
 import hashlib
 import json
+import math
 import os
 import socket
 import subprocess
@@ -20,15 +24,23 @@ from pathlib import Path
 import httpx
 
 from app.aux_models.config import Server, flag_args
+from app.aux_models.memory import Account, HostMemory, Need, Row, container_usage, read_memory
+from app.aux_models.queue import Queue, Ticket
 from app.core.config import REPO_ROOT
 from bench.aux_identity import gpu_memory_mib
 from bench.serve_bench import wait_ready
 
-LABEL = "aie-local-llm.aux"
-PROFILE_LABEL = "aie-local-llm.profile"
-MODEL_LABEL = "aie-local-llm.model"
+LABEL = "aie-local-llm"
+NAME_LABEL = f"{LABEL}.name"
+MODEL_LABEL = f"{LABEL}.model"
+ROLE_LABEL = f"{LABEL}.role"
+PORT_LABEL = f"{LABEL}.port"
+GPU_LABEL = f"{LABEL}.gpu-gib"
+HOST_LABEL = f"{LABEL}.host-gib"
 # The benchmark reads the served template from here.
 TEMPLATE_DIR = REPO_ROOT / "docker/nemotron-rerank/.generated"
+# Where each runtime listens inside its container.
+_INSIDE_PORT = {"vllm": 8000, "sglang": 30000, "llamacpp": 8080}
 
 _TEMPLATE_SCRIPT = """
 import sys
@@ -55,13 +67,6 @@ def run_command(args: Sequence[str], *, show: bool = False) -> subprocess.Comple
     return subprocess.run(list(args), capture_output=not show, text=True, check=False)
 
 
-def memory_gib() -> tuple[float, float]:
-    """Available and total host memory, which the GPU shares on unified-memory machines."""
-    fields = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
-    available, total = (int(fields[k].split()[0]) / 2**20 for k in ("MemAvailable", "MemTotal"))
-    return available, total
-
-
 def fetch(url: str) -> bytes:
     response = httpx.get(url, timeout=120, follow_redirects=True)
     response.raise_for_status()
@@ -74,14 +79,37 @@ def port_in_use(port: int) -> bool:
         return probe.connect_ex(("127.0.0.1", port)) == 0
 
 
+def healthy(port: int) -> bool:
+    try:
+        return httpx.get(f"http://127.0.0.1:{port}/health", timeout=2).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
 @dataclass
 class Container:
     name: str
-    service: str
-    profile: str
+    """The container's name; ``model_name`` is the catalogue's."""
+    model_name: str
     model: str
+    role: str
+    port: str
+    gpu_gib: str
+    host_gib: str
     state: str
     ports: str
+
+
+def _gib(text: str) -> float:
+    try:
+        return float(text)
+    except ValueError:
+        return 0.0
+
+
+def _need(server: Server) -> Need:
+    assert server.gpu_gib is not None  # sized
+    return Need(server.name, server.gpu_gib, server.host_gib, server.min_gpu_gib)
 
 
 class Launcher:
@@ -89,25 +117,36 @@ class Launcher:
         self,
         cache_dir: str | None = None,
         *,
+        reserve_gib: float = 8.0,
         run: Run = run_command,
         home: Path | None = None,
         template_dir: Path = TEMPLATE_DIR,
         in_use: Callable[[int], bool] = port_in_use,
         ready: Callable[..., float] = wait_ready,
         echo: Callable[[str], None] = print,
-        memory: Callable[[], tuple[float, float]] = memory_gib,
+        memory: Callable[[], HostMemory] = read_memory,
+        usage: Callable[[str], tuple[float | None, float | None]] = container_usage,
+        alive: Callable[[int], bool] = healthy,
         download: Callable[[str], bytes] = fetch,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.home = home or Path.home()
         self.cache_dir = self._expand(cache_dir) if cache_dir else None
         self.hf_cache = self.home / ".cache/huggingface"
         self.template_dir = template_dir
+        self.reserve_gib = reserve_gib
+        self.queue = Queue((self.cache_dir or self.home / ".cache/aie-local-llm") / "queue")
         self._run = run
         self._in_use = in_use
         self._ready = ready
         self.echo = echo
         self._memory = memory
+        self._usage = usage
+        self._alive = alive
         self._fetch = download
+        self._sleep = sleep
+        self._clock = clock
 
     def _expand(self, path: str) -> Path:
         return self.home / path[2:] if path.startswith("~/") else Path(path).resolve()
@@ -152,17 +191,75 @@ class Launcher:
         ref = self.hf_cache / "hub" / f"models--{server.model.replace('/', '--')}" / "refs/main"
         return ref.read_text().strip() if ref.is_file() else None
 
+    def sized(self, server: Server) -> Server:
+        """``server`` with both its memory in GiB and its fraction of the GPU's memory."""
+        if server.gpu_gib is not None and server.gpu_memory_utilization is not None:
+            return server
+        total = self._memory().gpu_total
+        if server.gpu_memory_utilization is not None:
+            gib = float(server.gpu_memory_utilization) * total
+            return dataclasses.replace(server, gpu_gib=round(gib, 1))
+        assert server.gpu_gib is not None
+        # Rounded up: a fraction a little too small can stop a server from starting.
+        fraction = math.ceil(server.gpu_gib / total * 10_000) / 10_000
+        return dataclasses.replace(server, gpu_memory_utilization=f"{fraction:g}")
+
+    def _labels(self, server: Server) -> list[str]:
+        labels = {
+            NAME_LABEL: server.name,
+            MODEL_LABEL: server.served_model,
+            ROLE_LABEL: server.role,
+            PORT_LABEL: server.port,
+            GPU_LABEL: f"{server.gpu_gib:g}",
+            HOST_LABEL: f"{server.host_gib:g}",
+        }
+        return [arg for key, value in labels.items() for arg in ("--label", f"{key}={value}")]
+
+    def _gguf_path(self, server: Server) -> Path:
+        repo = self.hf_cache / "hub" / f"models--{server.model.replace('/', '--')}"
+        found = sorted(repo.glob(f"snapshots/*/{server.gguf}"))
+        if not found:
+            raise LauncherError(
+                f"{server.gguf} from {server.model} is not in the Hugging Face cache; download it "
+                "first:\n  uvx --from 'huggingface_hub[cli]' hf download "
+                f"{server.model} {server.gguf}"
+            )
+        return found[0]
+
     def command(self, server: Server) -> list[str]:
         """The ``docker run`` arguments for this server."""
+        server = self.sized(server)
+        head = ["run", "-d", "--rm", "--name", server.container, *self._labels(server)]
+        head += ["--gpus", "all"]
+        publish = ["-p", f"127.0.0.1:{server.port}:{_INSIDE_PORT[server.runtime]}"]
+        if server.runtime == "llamacpp":
+            return [*head, *publish, *self._llamacpp(server)]
+
         mounts: list[str] = []
         if self.cache_dir:
             mounts += ["-v", f"{self.cache_dir}:/tmp/.cache"]
         if server.chat_template:
             mounts += ["-v", f"{self.template_dir}:/templates:ro"]
+        options = [
+            *head,
+            "--ipc=host",
+            *publish,
+            "-e",
+            f"USER={getpass.getuser()}",
+            *[arg for key, value in server.env.items() for arg in ("-e", f"{key}={value}")],
+            *(["-e", "HF_HUB_OFFLINE=1"] if server.skip_files else []),
+            *self._as_user(),
+            *mounts,
+        ]
+        if server.entrypoint:
+            options += ["--entrypoint", server.entrypoint]
+        build = self._sglang if server.runtime == "sglang" else self._vllm
+        return [*options, server.image, *build(server), *server.extra_args]
 
+    def _vllm(self, server: Server) -> list[str]:
         flags = ["--served-model-name", server.model]
-        flags += ["--max-model-len", server.max_model_len]
-        flags += ["--gpu-memory-utilization", server.gpu_memory_utilization]
+        flags += ["--max-model-len", str(server.max_model_len)]
+        flags += ["--gpu-memory-utilization", str(server.gpu_memory_utilization)]
         if server.max_num_seqs:
             flags += ["--max-num-seqs", str(server.max_num_seqs)]
         if server.revision:
@@ -180,33 +277,39 @@ class Launcher:
                 f'"num_speculative_tokens":{server.draft_tokens}}}'
             )
             flags += ["--speculative-config", config]
+        return [*server.command, server.model, *flags]
 
+    def _sglang(self, server: Server) -> list[str]:
+        args = ["python3", "-m", "sglang.launch_server", "--model-path", server.model]
+        args += ["--host", "0.0.0.0", "--port", str(_INSIDE_PORT["sglang"])]
+        args += ["--context-length", str(server.max_model_len)]
+        args += ["--mem-fraction-static", str(server.gpu_memory_utilization)]
+        if server.revision:
+            args += ["--revision", server.revision]
+        return args + flag_args(server.flags)
+
+    def _llamacpp(self, server: Server) -> list[str]:
+        """Options, image and arguments; the model file is read from the read-only cache."""
+        path = self._gguf_path(server).relative_to(self.hf_cache)
         return [
-            "run",
-            "-d",
-            "--rm",
-            "--name",
-            server.container,
-            "--label",
-            f"{LABEL}={server.service}",
-            "--label",
-            f"{PROFILE_LABEL}={server.profile}",
-            "--label",
-            f"{MODEL_LABEL}={server.model}",
-            "--gpus",
-            "all",
-            "--ipc=host",
-            "-p",
-            f"127.0.0.1:{server.port}:8000",
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
             "-e",
-            f"USER={getpass.getuser()}",
-            *[arg for key, value in server.env.items() for arg in ("-e", f"{key}={value}")],
-            *(["-e", "HF_HUB_OFFLINE=1"] if server.skip_files else []),
-            *self._as_user(),
-            *mounts,
+            "HOME=/tmp",
+            "-v",
+            f"{self.hf_cache}:/hf:ro",
             server.image,
-            server.model,
-            *flags,
+            "--host",
+            "0.0.0.0",
+            "--port",
+            str(_INSIDE_PORT["llamacpp"]),
+            "--model",
+            f"/hf/{path}",
+            "--alias",
+            server.served_model,
+            "--ctx-size",
+            str(server.max_model_len),
+            *flag_args(server.flags),
             *server.extra_args,
         ]
 
@@ -317,7 +420,7 @@ class Launcher:
     def _prepare_files(self, server: Server) -> None:
         for wanted in server.files:
             if not self.cache_dir:
-                raise LauncherError(f"{server.service} needs a cache_dir for {wanted.path}")
+                raise LauncherError(f"{server.name} needs a cache_dir for {wanted.path}")
             target = self.cache_dir / wanted.path
             if (
                 target.is_file()
@@ -336,27 +439,87 @@ class Launcher:
             partial.write_bytes(data)
             partial.replace(target)
 
-    def _check_memory(self, server: Server) -> None:
-        """Refuse a service that runs alone while something else holds the memory it needs."""
-        available, total = self._memory()
-        needed = float(server.gpu_memory_utilization) * total
-        if available >= needed:
-            return
-        running = self._docker("ps", "--filter", "name=aie-local-llm", "--format", "{{.Names}}")
-        holders = []
-        for name in running.split():
-            memory = gpu_memory_mib(name)
-            holders.append(f"{name} ({memory} MiB)" if memory else name)
-        advice = (
-            f"Stop these first (bash docker/stop.sh): {', '.join(holders)}"
-            if holders
-            else "No container of this project is running; see nvidia-smi and free -g."
-        )
-        raise LauncherError(
-            f"{server.service} runs alone and needs {needed:.0f} GiB free "
-            f"({server.gpu_memory_utilization} of {total:.0f} GiB); "
-            f"{available:.0f} GiB are available.\n{advice}"
-        )
+    def _prepare(self, server: Server) -> None:
+        """Pull and download what the start needs; none of it loads a model."""
+        self.hf_cache.mkdir(parents=True, exist_ok=True)
+        if self.cache_dir:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)  # or Docker creates it as root
+        if server.runtime == "llamacpp":
+            self._gguf_path(server)
+        self._pull_if_missing(server.image)
+        if server.chat_template:
+            self._prepare_template(server)
+        if server.draft_tokens:
+            self._prepare_draft(server)
+        self._prepare_files(server)
+        self._prepare_model(server)
+
+    # ------------------------------------------------------------------------------------------
+    # What is running, and what fits
+    # ------------------------------------------------------------------------------------------
+
+    def containers(self, names: Sequence[str] | None = None) -> list[Container]:
+        """Containers started by this launcher, or by its printed command."""
+        labels = [NAME_LABEL, MODEL_LABEL, ROLE_LABEL, PORT_LABEL, GPU_LABEL, HOST_LABEL]
+        fields = [
+            "{{.Names}}",
+            *[f'{{{{.Label "{label}"}}}}' for label in labels],
+            "{{.State}}",
+            "{{.Ports}}",
+        ]
+        filters = ["--filter", f"label={NAME_LABEL}"]
+        out = self._docker("ps", "-a", *filters, "--format", "\t".join(fields))
+        found = [Container(*line.split("\t")) for line in out.splitlines() if line]
+        return [c for c in found if names is None or c.model_name in names]
+
+    def state(self, container: Container) -> str:
+        """``running`` once the server answers, ``loading`` until then."""
+        answers = container.port.isdecimal() and self._alive(int(container.port))
+        return "running" if answers else "loading"
+
+    def account(self, before: int | None = None) -> Account:
+        """What running, loading and queued models hold or will take.
+
+        ``before`` leaves out the launches queued at that number or later.
+        """
+        rows = []
+        containers = [c for c in self.containers() if c.state not in ("exited", "dead")]
+        for container in containers:
+            gpu, host = self._usage(container.name)
+            rows.append(
+                Row(
+                    container.model_name,
+                    self.state(container),
+                    _gib(container.gpu_gib),
+                    _gib(container.host_gib),
+                    gpu or 0.0,
+                    host or 0.0,
+                )
+            )
+        started = {c.model_name for c in containers}
+        rows += [
+            Row(t.name, "queued", t.gpu_gib, t.host_gib)
+            for t in self.queue.tickets()
+            if t.name not in started and (before is None or t.number < before)
+        ]
+        return Account(self._memory(), self.reserve_gib, rows)
+
+    def check(self, servers: Sequence[Server]) -> list[str]:
+        """The accounts and, if ``servers`` are given, whether they fit."""
+        account = self.account()
+        lines = account.table()
+        if servers:
+            sized = [self.sized(s) for s in servers]
+            lines += ["", *[w for s in sized for w in s.warnings]]
+            lines += account.verdict([_need(s) for s in sized])
+        return lines
+
+    def _refuse_unless_fits(self, account: Account, servers: Sequence[Server]) -> None:
+        needs = [_need(s) for s in servers]
+        total = Need("", sum(n.gpu_gib for n in needs), sum(n.host_gib for n in needs))
+        if account.shortfall(total):
+            report = [*account.table(), "", *account.verdict(needs)]
+            raise LauncherError("not started.\n" + "\n".join(report))
 
     # ------------------------------------------------------------------------------------------
     # up, wait, down, status
@@ -365,7 +528,7 @@ class Launcher:
     def _exists(self, name: str) -> bool:
         return bool(self._docker("ps", "-aq", "--filter", f"name=^{name}$").strip())
 
-    def up(self, server: Server) -> None:
+    def _refuse_if_taken(self, server: Server) -> None:
         if self._exists(server.container):
             raise LauncherError(
                 f"{server.container} already exists; stop it first (down, or bash docker/stop.sh)"
@@ -374,19 +537,75 @@ class Launcher:
             raise LauncherError(
                 f"port {server.port} is in use; stop what holds it (status) or pass --port"
             )
-        if server.exclusive:
-            self._check_memory(server)
-        self.echo(f"{server.service} [{server.profile}]: {server.description}")
-        self.hf_cache.mkdir(parents=True, exist_ok=True)
-        if self.cache_dir:
-            self.cache_dir.mkdir(parents=True, exist_ok=True)  # or Docker creates it as root
-        self._pull_if_missing(server.image)
-        if server.chat_template:
-            self._prepare_template(server)
-        if server.draft_tokens:
-            self._prepare_draft(server)
-        self._prepare_files(server)
-        self._prepare_model(server)
+
+    def up(
+        self,
+        servers: Sequence[Server],
+        *,
+        force: bool = False,
+        wait: bool = True,
+        timeout_s: float = 600,
+        queue_timeout_s: float = 3600,
+    ) -> None:
+        """Start the servers one after another, each once it is at the head of the queue.
+
+        Refused if they do not fit, unless ``force``. With ``wait``, returns once each answers.
+        """
+        names = [s.name for s in servers]
+        ports = [s.port for s in servers]
+        if len(set(names)) < len(names) or len(set(ports)) < len(ports):
+            raise LauncherError("each model once, and on its own port")
+        for server in servers:
+            self._refuse_if_taken(server)
+        servers = [self.sized(s) for s in servers]
+        for warning in [w for s in servers for w in s.warnings]:
+            self.echo(warning)
+
+        with self.queue.lock():
+            queued = [t.name for t in self.queue.tickets() if t.name in names]
+            if queued:
+                raise LauncherError(f"already queued: {', '.join(queued)}")
+            if not force:
+                self._refuse_unless_fits(self.account(), servers)
+            tickets = [self.queue.join(s.name, s.gpu_gib or 0, s.host_gib) for s in servers]
+        try:
+            for server, ticket in zip(servers, tickets, strict=True):
+                self.echo(f"{server.name}: {server.description}")
+                self._prepare(server)
+                self._wait_turn(ticket, queue_timeout_s)
+                if not force:
+                    self._refuse_unless_fits(self.account(before=ticket.number), [server])
+                self._start(server)
+                if wait:
+                    self.wait(server.container, server.port, timeout_s)
+                self.queue.leave(ticket)
+        finally:
+            for ticket in tickets:
+                self.queue.leave(ticket)
+
+    def _wait_turn(self, ticket: Ticket, timeout_s: float, interval_s: float = 5) -> None:
+        """Return once nothing is queued ahead and no model is loading."""
+        started = self._clock()
+        said = ""
+        while True:
+            ahead = [t.name for t in self.queue.tickets() if t.number < ticket.number]
+            loading = [c.model_name for c in self.containers() if self.state(c) == "loading"]
+            if not ahead and not loading:
+                return
+            holder = (loading or ahead)[0]
+            state = "loading" if loading else "queued"
+            message = f"{ticket.name}: waiting for {holder} ({state}); position {len(ahead) + 1}"
+            if message != said:
+                self.echo(message)
+                said = message
+            if self._clock() - started >= timeout_s:
+                raise LauncherError(
+                    f"{ticket.name}: gave up after {timeout_s:.0f} s; {holder} is still {state}"
+                )
+            self._sleep(interval_s)
+
+    def _start(self, server: Server) -> None:
+        self._refuse_if_taken(server)  # again: the wait may have been long
         self._docker(*self.command(server))
 
         published = self._docker("port", server.container).split()
@@ -394,7 +613,7 @@ class Launcher:
         if not hosts or any(not p.startswith("127.0.0.1:") for p in hosts):
             self._docker("stop", server.container)
             raise LauncherError(f"stopped {server.container}: published beyond loopback: {hosts}")
-        self.echo(f"Started {server.container} on 127.0.0.1:{server.port} ({server.model})")
+        self.echo(f"Started {server.container} on 127.0.0.1:{server.port} ({server.served_model})")
 
     def wait(self, name: str, port: int, timeout_s: float = 600, interval_s: float = 5) -> float:
         """Return once the server answers; report the log if the container exits first."""
@@ -426,27 +645,10 @@ class Launcher:
                     f"(a first download can take longer). See: docker logs -f {name}"
                 )
 
-    def containers(self, service: str | None = None, profile: str | None = None) -> list[Container]:
-        """Containers started by this launcher."""
-        label = f"label={LABEL}={service}" if service else f"label={LABEL}"
-        filters = ["--filter", label]
-        if profile:
-            filters += ["--filter", f"label={PROFILE_LABEL}={profile}"]
-        fields = [
-            "{{.Names}}",
-            f'{{{{.Label "{LABEL}"}}}}',
-            f'{{{{.Label "{PROFILE_LABEL}"}}}}',
-            f'{{{{.Label "{MODEL_LABEL}"}}}}',
-            "{{.State}}",
-            "{{.Ports}}",
-        ]
-        out = self._docker("ps", "-a", *filters, "--format", "\t".join(fields))
-        return [Container(*line.split("\t")) for line in out.splitlines() if line]
-
-    def down(self, service: str | None = None, profile: str | None = None) -> list[str]:
+    def down(self, names: Sequence[str] | None = None) -> list[str]:
         """Stop this launcher's containers; return their names."""
         stopped = []
-        for container in self.containers(service, profile):
+        for container in self.containers(names):
             self.echo(f"Stopping {container.name}...")
             self._docker("stop", container.name)
             for _ in range(60):  # --rm removes it shortly after it stops
@@ -459,25 +661,18 @@ class Launcher:
     def status(self) -> list[str]:
         running = self.containers()
         if not running:
-            return ["No auxiliary or exclusive model containers are running."]
-        rows = [("container", "profile", "model", "address", "state", "GPU memory")]
+            return ["No model containers are running."]
+        rows = [("model", "role", "serves", "address", "state", "GPU memory")]
         for c in running:
             address = c.ports.split("->")[0] or "-"
             state = c.state
             if state == "running":
-                state = "ready" if self._healthy(address) else "starting"
+                state = "ready" if self.state(c) == "running" else "loading"
             memory = gpu_memory_mib(c.name)
-            rows.append(
-                (c.name, c.profile, c.model, address, state, f"{memory} MiB" if memory else "-")
-            )
+            gpu = f"{memory} MiB" if memory else "-"
+            rows.append((c.model_name, c.role, c.model, address, state, gpu))
         widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
         return [
             "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
             for row in rows
         ]
-
-    def _healthy(self, address: str) -> bool:
-        try:
-            return httpx.get(f"http://{address}/health", timeout=2).status_code == 200
-        except httpx.HTTPError:
-            return False

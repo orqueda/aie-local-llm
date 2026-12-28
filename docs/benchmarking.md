@@ -38,7 +38,7 @@ uv run python bench/serve_bench.py wait --base-url http://127.0.0.1:8000/v1 --st
 
 # 3. Run the suite. Results go to bench/results/<label>.json and a row in bench/results/results.csv.
 uv run python bench/serve_bench.py run --base-url http://127.0.0.1:8000/v1 \
-  --model Qwen/Qwen3.8-27B-FP8 --label vllm-fp8 --container aie-local-llm-vllm \
+  --model Qwen/Qwen3.8-27B-FP8 --label vllm-fp8 --container aie-local-llm-qwen3.8-27b-fp8 \
   --prefill-lengths 8192,32768,131072,250000
 
 bash docker/stop.sh
@@ -46,7 +46,8 @@ bash docker/stop.sh
 
 To reproduce the MTP result below, add `VLLM_MTP_TOKENS=3` and lower `--max-num-seqs` (via
 `VLLM_EXTRA_ARGS`) and `VLLM_MAX_MODEL_LEN`, since MTP's linear-attention state cache needs more
-headroom per sequence than the default `--max-num-seqs` leaves at this memory fraction:
+headroom per sequence than the default `--max-num-seqs` leaves at this memory fraction. This checkpoint is
+in `config/models.yaml`, so it starts with that entry's flags, on its port (8005):
 
 ```bash
 VLLM_MODEL=nvidia/Qwen3.8-27B-NVFP4 VLLM_MAX_MODEL_LEN=196608 VLLM_GPU_MEMORY_UTILIZATION=0.35 \
@@ -158,19 +159,19 @@ counted and left out of the rates and error figures.
 # Embedder (Tutorial 2), running on 127.0.0.1:8010
 uv run python bench/aux_bench.py embed \
   --base-url http://127.0.0.1:8010/v1 --model nvidia/Nemotron-3.5-Embed-8B-BF16 \
-  --label embed-8b-bf16 --container aie-local-llm-nemotron-embed
+  --label embed-8b-bf16 --container aie-local-llm-embed-8b
 
 # Reranker (Tutorial 3), on 127.0.0.1:8011. Batched pairs are rendered with the chat template the
 # running server was started with, as the launcher generated it (--chat-template to point elsewhere).
 uv run python bench/aux_bench.py rerank \
   --base-url http://127.0.0.1:8011/v1 --model nvidia/Nemotron-3.5-Rerank-8B-BF16 \
-  --label rerank-8b-bf16 --container aie-local-llm-nemotron-rerank
+  --label rerank-8b-bf16 --container aie-local-llm-rerank-8b
 
 # Parser (Tutorial 4), on 127.0.0.1:8012. --parse-image renders the synthetic pages with that image's
 # Pillow, in a short-lived container without network access.
 uv run python bench/aux_bench.py parse \
   --base-url http://127.0.0.1:8012/v1 --model nvidia/Nemotron-3.5-Parse \
-  --label parse --container aie-local-llm-nemotron-parse \
+  --label parse --container aie-local-llm-parse \
   --parse-image vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
 ```
 
@@ -269,7 +270,8 @@ made harder also carry quality scores, from the older and easier set; the `datas
 ### Smaller and quantized checkpoints
 
 The embedder and reranker also come as 1B models and as NVFP4 (4-bit) checkpoints.
-Each is a profile in `config/aux-models.yaml` (`reference`, `quality`, `fast-bf16`, `fast`; see
+Each is an entry in `config/models.yaml` (`embed-8b`, `embed-8b-nvfp4`, `embed-1b`, `embed-1b-nvfp4`, and the
+same four for `rerank-`; see
 [Tutorial 2](tutorial-2-embedding-model.md#other-checkpoints) and
 [Tutorial 3](tutorial-3-reranking-model.md#other-checkpoints)). All eight ran on
 vLLM 0.34.0 at memory fraction 0.3, one at a time, with the server flags of each model card, 256
@@ -337,17 +339,17 @@ also puts in its top five, averaged over the 30 queries. One query is 0.033 of r
 ### Start-up, text-only mode and CUDA graph sizes
 
 The launcher keeps vLLM's compile cache and FlashInfer's kernel tuning in `~/.cache/aie-local-llm`
-(about 190 MB after all profiles; `cache_dir` in the config). Seconds from container start to ready:
+(about 190 MB after all these checkpoints; `cache_dir` in the config). Seconds from container start to ready:
 
-| Profile | `embed` first / later | `rerank` first / later |
+| Checkpoint | `embed` first / later | `rerank` first / later |
 |:--|--:|--:|
-| `reference` | 74 / 57 | 68 / 57 |
-| `quality` | 269 / 52 | 66 / 52 |
-| `fast-bf16` | 62 / 56 | 61 / 56 |
-| `fast` | 142 / 99 | 70 / 57 |
+| 8B BF16 | 74 / 57 | 68 / 57 |
+| 8B NVFP4 | 269 / 52 | 66 / 52 |
+| 1B BF16 | 62 / 56 | 61 / 56 |
+| 1B NVFP4 | 142 / 99 | 70 / 57 |
 
 The parser took 147 s, then 129 s. The embedders ran first, so the rerankers' "first" starts already had
-the tuned kernels of the same size; with nothing cached `rerank` `quality` took 274 s. Load times vary by
+the tuned kernels of the same size; with nothing cached the 8B NVFP4 reranker took 274 s. Load times vary by
 up to 30 s between starts. Results on the labelled set were the same with the cache.
 
 - **`--text-only`** (no image input; BF16 8B `embed` and `rerank`): labelled results matched the reference
@@ -356,7 +358,7 @@ up to 30 s between starts. Results on the labelled set were the same with the ca
 - **Sparse CUDA graph sizes** (`--cudagraph-capture-sizes`, the list on the 1B NVFP4 embedder's model
   card): on the 1B BF16 embedder and the 1B NVFP4 reranker, speed stayed within 5%, loading took about 60 s
   longer and memory at rest rose by about 3.5 GB. They are not used there. On the 1B NVFP4 embedder, the
-  `fast` profile keeps them: up to 17% faster for small requests with several in flight, for about 50 s
+  `embed-1b-nvfp4` entry keeps them: up to 17% faster for small requests with several in flight, for about 50 s
   more load time and the same memory after load.
 
 ### Parser settings: repetition penalty, memory fraction and draft model
@@ -404,9 +406,9 @@ Raw results: [`bench/results/`](../bench/results/) and `bench/results/aux_result
 
 ## gpt-oss-120b, running alone (December 2026)
 
-Setup: one DGX Spark, vLLM 0.32.0 with the `chat` service of `config/aux-models.yaml` (memory fraction
-0.7, context 32,768, default attention backend), no other model server running. See
-[Chat models that run alone](large-chat-model.md).
+Setup: one DGX Spark, vLLM 0.32.0, memory fraction 0.7 (the current default is smaller, see
+`config/models.yaml`), context 32,768, default attention backend, no other model server running. See
+[Larger chat models](large-chat-model.md).
 
 | Measure | Value |
 |:--|:--|
@@ -436,14 +438,14 @@ request failed.
 - At 7,840 tokens and 24 in flight the three repeats ran one at a time, each with its own prompts; the
   latencies are the median of the three runs' percentiles.
 - `--attention-backend TRITON_ATTN` generated at the same rate for one request (34.8-34.9 tokens/s) and
-  used more GPU memory (89,012 MiB at start), so the service does not set it.
+  used more GPU memory (89,012 MiB at start), so its entry does not set it.
 - The load times assume the weights are already downloaded.
 
 Raw results: `bench/results/gpt-oss-120b-*.json`.
 
 ## Gemma 4 26B-A4B, running alone (December 2026)
 
-Setup as for gpt-oss above, with the `gemma-4-26b` profile (`nvidia/Gemma-4-26B-A4B-NVFP4`): vLLM 0.32.0,
+Setup as for gpt-oss above, with `gemma-4-26b` (`nvidia/Gemma-4-26B-A4B-NVFP4`): vLLM 0.32.0,
 memory fraction 0.7, context 32,768, thinking off (the model's default).
 
 | Measure | Value |
@@ -472,10 +474,30 @@ tokenize differently.
 
 Raw results: `bench/results/gemma-4-26b-*.json`.
 
+## Two chat models side by side (December 2026)
+
+`qwen3.5-9b` (GPU memory 35 GiB) and `gemma-4-26b` (30 GiB), started with one
+`up qwen3.5-9b gemma-4-26b`: vLLM 0.32.0, context 32,768, thinking off.
+
+| Measure | `qwen3.5-9b` | `gemma-4-26b` |
+|:--|--:|--:|
+| Start until ready, one after the other | 198 s | 190 s |
+| GPU memory under load (planned) | 31.8 GiB (35) | 26.2 GiB (30) |
+| Host memory (planned) | 5.5 GiB (5) | 6.5 GiB (8) |
+| KV cache, tokens | 370,000 | 232,000 |
+| Output tokens/s, only this server busy | 161 | 270 |
+| Output tokens/s, both busy | 78 | 118 |
+
+- Each busy server had 16 requests in flight, with synthetic prompts of about 800 to 1,400 tokens and 256
+  output tokens each (`ignore_eos`), temperature 0. Throughput is from the server's `/metrics` over 60 s
+  after a 20 s warm-up, one run each.
+- With both busy, each produced a little under half of what it did alone: they share one GPU.
+- With 64 requests in flight on each, some close to the context limit, no request failed and memory did not
+  grow. The system still had about 45 GiB available, and swap use did not change.
+
 ## Qwen3.8-27B, running alone (December 2026)
 
-The `qwen3.8-27b` profile of the `chat` service: memory fraction 0.7, context 32,768, thinking off unless
-noted.
+`qwen3.8-27b` at memory fraction 0.7, context 32,768, thinking off unless noted.
 
 - Start: ready in 592 s including a 205 s download. GPU memory 83,400 to 83,900 MiB.
 - One request at a time: 11.9 output tokens/s. Three tool calls in one request and 3 of 3 JSON-schema requests

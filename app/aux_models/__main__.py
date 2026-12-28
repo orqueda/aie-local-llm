@@ -1,7 +1,9 @@
-"""Command line for the hosted model containers.
+"""Command line for the model containers.
 
-uv run python -m app.aux_models up <embed|rerank|parse|chat|all> [--profile NAME]
-uv run python -m app.aux_models status | wait | down | profiles
+uv run python -m app.aux_models up NAME... [--force]
+uv run python -m app.aux_models check [NAME...] | list | status | wait | down
+
+Models and their memory needs are in config/models.yaml.
 """
 
 from __future__ import annotations
@@ -14,118 +16,137 @@ from collections.abc import Sequence
 
 from dotenv import load_dotenv
 
-from app.aux_models.config import AuxConfig, Server, load_config, resolve
+from app.aux_models.config import Options, Server, resolve
 from app.aux_models.launcher import Launcher, LauncherError
+from app.core.catalogue import Catalogue, get_catalogue
 from app.core.config import REPO_ROOT
 
 
-def build_parser(services: Sequence[str]) -> argparse.ArgumentParser:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="app.aux_models", description="Start and stop the hosted models."
+        prog="app.aux_models",
+        description="Start and stop models. Any mix may run, as long as it fits in memory.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    target = [*services, "all"]
 
-    up = sub.add_parser(
-        "up",
-        help="start a service and wait until it answers",
-        description="'all' leaves out services that run alone.",
-    )
-    up.add_argument("service", choices=target)
-    up.add_argument("--profile", help="a profile from config/aux-models.yaml")
-    up.add_argument("--port", type=int, help="another port, to run two profiles side by side")
+    up = sub.add_parser("up", help="start models one after another, if they fit")
+    up.add_argument("names", nargs="*", metavar="NAME", help="see list")
+    up.add_argument("--force", action="store_true", help="start even if it does not fit")
+    up.add_argument("--memory", type=float, help="GPU memory in GiB instead of the file's")
+    up.add_argument("--max-model-len", type=int, help="longest request, in tokens")
+    up.add_argument("--port", type=int, help="another port")
+    up.add_argument("--model", help="another checkpoint with this entry's kind of server")
     up.add_argument("--text-only", action="store_true", help="no image input (embed, rerank)")
     up.add_argument("--no-wait", action="store_true", help="return once the container starts")
     up.add_argument("--timeout", type=float, default=600, help="seconds to wait for readiness")
+    up.add_argument(
+        "--queue-timeout", type=float, default=3600, help="seconds to wait for its turn"
+    )
     up.add_argument("--dry-run", action="store_true", help="print the docker command only")
+    # For the docker/*/run.sh wrappers.
+    up.add_argument("--default", help=argparse.SUPPRESS)
+    up.add_argument("--env-prefix", help=argparse.SUPPRESS)
 
-    down = sub.add_parser("down", help="stop containers that this tool started")
-    down.add_argument("service", choices=target)
-    down.add_argument("--profile", help="stop only this profile's container")
+    check = sub.add_parser("check", help="show free memory; with names, whether they fit")
+    check.add_argument("names", nargs="*", metavar="NAME")
 
-    wait = sub.add_parser("wait", help="wait until started services answer")
-    wait.add_argument("service", choices=target)
-    wait.add_argument("--timeout", type=float, default=600)
+    for name, text in (("down", "stop models"), ("wait", "wait until started models answer")):
+        command = sub.add_parser(name, help=text)
+        command.add_argument("names", nargs="+", metavar="NAME", help="model names, or all")
+        if name == "wait":
+            command.add_argument("--timeout", type=float, default=600)
 
     sub.add_parser("status", help="show running containers, their models and GPU memory")
-    sub.add_parser("profiles", help="list the configured profiles")
+    sub.add_parser("list", help="list the models in config/models.yaml")
     return parser
 
 
-def _servers(config: AuxConfig, args: argparse.Namespace) -> list[Server]:
-    servers = _resolve(config, args)
+def _servers(catalogue: Catalogue, args: argparse.Namespace) -> list[Server]:
+    named = bool(args.names)
+    names = args.names or ([args.default] if args.default else [])
+    if not names:
+        raise ValueError("name a model; see list")
+    options = Options(args.port, args.memory, args.max_model_len, args.model, args.text_only)
+    single = (args.port, args.memory, args.max_model_len, args.model)
+    if len(names) > 1 and any(v is not None for v in single):
+        raise ValueError("--port, --memory, --max-model-len and --model take a single model")
+    servers = [
+        resolve(
+            catalogue,
+            name,
+            options=options,
+            env=os.environ,
+            env_prefix=args.env_prefix,
+            named=named,
+        )
+        for name in names
+    ]
     for server in servers:
-        for name in server.ignored:
-            print(f"{name} is ignored: --profile {server.profile} was given", file=sys.stderr)
+        for variable in server.ignored:
+            print(f"{variable} is ignored: {server.name} was asked for", file=sys.stderr)
     return servers
 
 
-def _resolve(config: AuxConfig, args: argparse.Namespace) -> list[Server]:
-    if args.service != "all":
-        return [
-            resolve(
-                config,
-                args.service,
-                args.profile,
-                port=args.port,
-                text_only=args.text_only,
-                env=os.environ,
-            )
-        ]
-    if args.port:
-        raise ValueError("--port needs a single service")
-    shared = {name: spec for name, spec in config.services.items() if not spec.exclusive}
-    if args.profile and not any(args.profile in s.profiles for s in shared.values()):
-        raise ValueError(f"no service that 'all' starts has a profile {args.profile!r}")
-    servers = []
-    for name, spec in shared.items():
-        profile = args.profile if args.profile in spec.profiles else None
-        if args.profile and not profile:
-            print(f"{name} has no profile {args.profile!r}; using {spec.profile!r}")
-        text_only = args.text_only and spec.text_only_flags is not None
-        servers.append(resolve(config, name, profile, text_only=text_only, env=os.environ))
-    return servers
+def _named(names: Sequence[str]) -> list[str] | None:
+    """``None`` for all. A name need not be in the file: an unlisted model can be running."""
+    return None if "all" in names else list(names)
 
 
-def run(args: argparse.Namespace, config: AuxConfig, launcher: Launcher) -> None:
-    if args.command == "profiles":
-        for name, spec in config.services.items():
-            for profile, settings in spec.profiles.items():
-                default = " (default)" if profile == spec.profile else ""
-                print(f"{name:7} {profile:13} {settings.description}{default}")
+def run(args: argparse.Namespace, catalogue: Catalogue, launcher: Launcher) -> None:
+    if args.command == "list":
+        width = max(len(name) for name in catalogue.models)
+        for name, entry in catalogue.models.items():
+            port = f"{entry.port}" if entry.port else "-"
+            print(f"{name:{width}}  {entry.role:6}  {port:5}  {entry.description}")
     elif args.command == "status":
         print("\n".join(launcher.status()))
+    elif args.command == "check":
+        servers = [resolve(catalogue, n, env=os.environ) for n in args.names]
+        print("\n".join(launcher.check(servers)))
     elif args.command == "up":
-        for server in _servers(config, args):
-            if args.dry_run:
+        servers = _servers(catalogue, args)
+        if args.dry_run:
+            for server in servers:
                 print(shlex.join(["docker", *launcher.command(server)]))
-                continue
-            launcher.up(server)
-            if not args.no_wait:
-                launcher.wait(server.container, server.port, args.timeout)
-    else:
-        service = None if args.service == "all" else args.service
-        if args.command == "down":
-            if not launcher.down(service, args.profile):
-                print("Nothing to stop.")
+            try:  # beside the command, so that the output can still be pasted
+                print("\n".join(launcher.check(servers)), file=sys.stderr)
+            except LauncherError as exc:
+                print(f"memory was not checked: {exc}", file=sys.stderr)
             return
-        running = launcher.containers(service)
+        launcher.up(
+            servers,
+            force=args.force,
+            wait=not args.no_wait,
+            timeout_s=args.timeout,
+            queue_timeout_s=args.queue_timeout,
+        )
+    elif args.command == "down":
+        if not launcher.down(_named(args.names)):
+            print("Nothing to stop.")
+    else:
+        running = launcher.containers(_named(args.names))
         if not running:
             raise LauncherError("nothing to wait for; start it with up")
         for container in running:
-            port = int(container.ports.split("->")[0].rsplit(":", 1)[1])
-            launcher.wait(container.name, port, args.timeout)
+            launcher.wait(container.name, int(container.port), args.timeout)
 
 
 def main(argv: list[str] | None = None, launcher: Launcher | None = None) -> int:
-    config = load_config()
-    args = build_parser(list(config.services)).parse_args(argv)
-    cache_dir = os.environ.get("NEMOTRON_CACHE_DIR") or config.cache_dir
+    args = build_parser().parse_args(argv)
     try:
-        run(args, config, launcher or Launcher(cache_dir))
+        catalogue = get_catalogue()
+        cache_dir = os.environ.get("NEMOTRON_CACHE_DIR") or catalogue.cache_dir
+        run(
+            args,
+            catalogue,
+            launcher or Launcher(cache_dir, reserve_gib=catalogue.memory.reserve_gib),
+        )
     except (LauncherError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("interrupted; a container that was already started keeps running", file=sys.stderr)
+        return 130
     return 0
 
 

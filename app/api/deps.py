@@ -1,13 +1,13 @@
 from functools import lru_cache
 
-from app.core.settings import get_settings
+from app.core.catalogue import get_catalogue
 from app.services.chat.service import ChatService
 from app.services.engines.registry import EngineRegistry
 
 
 @lru_cache
 def get_engine_registry() -> EngineRegistry:
-    return EngineRegistry.from_config(get_settings().engines)
+    return EngineRegistry.from_catalogue(get_catalogue())
 
 
 @lru_cache

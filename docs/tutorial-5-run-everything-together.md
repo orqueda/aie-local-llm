@@ -4,11 +4,9 @@ This walks through launching all four hosted models at once — the chat LLM (Tu
 embedder, reranker, and parser (Tutorials 2-4) — on one DGX Spark, and budgeting the shared unified
 memory pool across them so none of the four fails to start.
 
-Each one is still its own independent container on its own port; nothing here changes that. The only
-new thing this tutorial covers is *order* and *memory headroom* when running several at once, since
-`--gpu-memory-utilization` (every script's own knob) is a fraction of this box's **entire** memory pool,
-not of any one model's size — so launching several engines together means each one's fraction has to
-account for what's already running, not just its own needs.
+Each one is still its own independent container on its own port; nothing here changes that. What this
+tutorial covers is *memory headroom* when running several at once. `config/models.yaml` states what each
+model needs, and the launcher checks that against what is free before every start.
 
 ## 0. Prerequisites
 
@@ -21,12 +19,32 @@ docker --version    # confirm Docker + the NVIDIA Container Toolkit are set up
 free -g              # see total/available memory before starting anything
 ```
 
-## 1. Launch in order: smallest and most predictable first
+## 1. Check that they fit, then launch
 
-Launch the three auxiliary models before the chat LLM, and wait for each one to report healthy before
-starting the next. This isn't just tidiness — each engine measures how much memory is *actually* free
-on the device at the moment it starts (not just its own fraction in isolation), so a clean, sequential
-launch gives each one an accurate picture of what's already spoken for.
+```bash
+cd aie-local-llm
+uv run python -m app.aux_models check parse embed-8b rerank-8b qwen3.5-9b
+```
+
+Together they need 111.9 GiB, a few more than a 128 GB DGX Spark has free, so the check says they do not
+fit. The difference is the reranker: it is planned at 29 GiB, what it takes for requests of 64 pairs. With
+all four busy as in step 2 it peaked at about 22 GB, so for this mix plan it at 22 GiB, which brings the total to
+104.9 GiB:
+
+```bash
+uv run python -m app.aux_models up parse embed-8b
+uv run python -m app.aux_models up rerank-8b --memory 22
+uv run python -m app.aux_models up qwen3.5-9b
+uv run python -m app.aux_models status
+```
+
+Keep the reranker's requests small in this setup: requests of 64 pairs can take it to about 28 GiB, more
+than it is planned at here. To send those, stop another model first.
+
+The launcher starts them one after another, waiting for each to answer before the next. This isn't just
+tidiness — each engine measures how much memory is *actually* free on the device at the moment it starts
+(not just its own fraction in isolation), so a sequential launch gives each one an accurate picture of
+what's already spoken for.
 
 Optional: watch the running total in a second terminal while you launch each one, so you see the
 headroom shrink in real time rather than only checking at the end.
@@ -37,31 +55,8 @@ headroom shrink in real time rather than only checking at the end.
 watch -n1 "awk '/MemTotal/{t=\$2}/MemAvailable/{a=\$2}END{printf \"Used: %.1f GB / %.1f GB\n\",(t-a)/1048576,t/1048576}' /proc/meminfo"
 ```
 
-```bash
-cd aie-local-llm
-
-bash docker/nemotron-parse/run.sh
-until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8012/health | grep -q 200; do sleep 5; done
-echo "parse ready"
-
-bash docker/nemotron-embed/run.sh
-until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8010/health | grep -q 200; do sleep 5; done
-echo "embed ready"
-
-bash docker/nemotron-rerank/run.sh
-until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8011/health | grep -q 200; do sleep 5; done
-echo "rerank ready"
-
-bash docker/vllm/run.sh
-until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health | grep -q 200; do sleep 5; done
-echo "LLM ready"
-```
-
-The three smaller services can also be started with one command, which waits for each in turn:
-`uv run python -m app.aux_models up all` (`status` shows their memory, `down all` stops them).
-
-As in [Tutorial 1](tutorial-1-run-a-local-llm.md#1-launch-vllm-with-this-model), the script starts
-`Qwen/Qwen3.5-9B` with thinking off.
+As in [Tutorial 1](tutorial-1-run-a-local-llm.md#1-launch-vllm-with-this-model),
+`Qwen/Qwen3.5-9B` starts with thinking off.
 
 Confirm all four are up and still loopback-only:
 
@@ -76,52 +71,52 @@ nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv   # pe
 cat /proc/meminfo | awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}END{printf "Used: %.1f GB / %.1f GB\n",(t-a)/1048576,t/1048576}'   # box-wide total
 ```
 
-Measured on a DGX Spark with a desktop session and an editor open (5.8 GB in use and 1.7 GB already in swap
-before the first start), with each script's default `--gpu-memory-utilization` (parse `0.04`, embed `0.3`,
-rerank `0.3`, vLLM chat `0.3`) and `Qwen/Qwen3.5-9B` as the chat model. "Under load" means all four services
-busy at the same time: large batches and inputs close to 32,000 tokens to the embedder and reranker, 32 pages
-in flight to the parser, and 64 chat requests in flight.
+Measured on a DGX Spark with a desktop session and an editor open (6.5 GiB in use and no swap before the
+first start), with the settings of step 1. "Under load" means all four services busy at the same time for 4
+minutes: batches of 64 passages to the embedder and of 32 pairs to the reranker, with some inputs of about
+24,000 tokens, 32 pages in flight to the parser, and 64 chat requests in flight.
 
 | Service | GPU memory at rest | Peak with all four under load |
 |:--|--:|--:|
-| Parser | 3.4 GB | 4.2 GB |
-| Embedder | 17.1 GB | 23.5 GB |
-| Reranker | 17.1 GB | 21.7 GB |
-| Chat LLM | 34.9 GB | 35.7 GB |
-| **Sum of the four** | **72.5 GB** | **85.0 GB** |
-| **Box-wide, `/proc/meminfo`** | **94.2 of 121.7 GB** | **105.5 of 121.7 GB** |
+| Parser | 3.2 GB | 3.6 GB |
+| Embedder | 17.1 GB | 25.8 GB |
+| Reranker | 17.1 GB | 22.2 GB |
+| Chat LLM | 34.0 GB | 34.6 GB |
+| **Sum of the four** | **71.4 GB** | **86.1 GB** |
+| **Box-wide, `/proc/meminfo`** | **90.6 of 121.7 GB** | **103.3 of 121.7 GB** |
 
 GPU figures are `nvidia-smi`'s MiB / 1,000, as in [Benchmarking](benchmarking.md). The `/proc/meminfo` command
 above divides by 1,024 twice, so its "GB" is GiB, which is why the two totals are not directly comparable.
 
-That leaves **about 27 GB free at rest and 16 GB under load**. No request failed. The embedder and reranker
-have reached higher peaks on their own (25.4 and 28.8 GB); if both happened here, about 8 GB would remain.
-That last figure is an estimate, not a measurement. Image inputs, the other profiles and runs longer than ten
-minutes were not load-tested.
+That leaves **about 31 GiB free at rest and 18 GiB under load**. No request failed. The reranker has reached a
+higher peak on its own, with requests of 64 pairs (28.8 GB); if it did that here, about 12 GiB would remain.
+That last figure is an estimate, not a measurement. Image inputs, the other checkpoints and runs longer than a
+few minutes were not load-tested.
 
-**Which fraction to change.** `--gpu-memory-utilization` sizes vLLM's KV cache. The chat LLM has one, so its
-fraction decides how much it holds: `0.3` gives Qwen3.5-9B room for about 281,000 cached tokens, or 68
-requests of 4,096 tokens, and holds 12 GB less than `0.4`. The embedder and reranker have no KV cache, so
-their fraction does not limit what they use: with `0.1`, less than they hold at rest, both started and grew
-under load as far as they do at `0.3`. To make room, lower `VLLM_GPU_MEMORY_UTILIZATION`, send smaller
-batches, or stop a service.
+**Which figure to change.** `gpu_gib` (or `--memory` for one start) sets `--gpu-memory-utilization`, which
+sizes vLLM's KV cache. The chat model has one, so its figure decides how much it holds: at the default 35 GiB
+Qwen3.5-9B has room for about 371,000 cached tokens, or 11 requests of the full 32,768. The embedder and
+reranker have no KV cache, so their fraction does not limit what they use: with `0.1`, less than they hold at
+rest, both started and grew under load as far as they do at `0.3`. To make room, give the chat model less
+(`up qwen3.5-9b --memory 30`), send smaller batches, or stop a service.
 
 **Two things that `nvidia-smi --query-compute-apps` alone won't show you:**
 
 1. **Summing its rows undercounts the real total.** The engines also use ordinary host memory, and so does
-   everything else on the box: above, `/proc/meminfo` rose by 88 GiB from before the first start to all four
-   at rest, about 18 GiB more than the four GPU rows together. Trust the `/proc/meminfo` number for real
+   everything else on the box: above, `/proc/meminfo` rose by 84 GiB from before the first start to all four
+   at rest, about 14 GiB more than the four GPU rows together. Trust the `/proc/meminfo` number for real
    headroom.
 2. **Watch swap, not just "used."** `free -g`'s `swap` row and `vmstat 1`'s `si`/`so` columns (swap in/out,
-   KB/s) tell you whether the box is under pressure. In the run above, swap rose from 1.7 to 3.3 GB during the
-   chat LLM's start and the first minutes of load, then stayed there, with all four containers healthy. A
-   one-off step like that is different from swap that keeps growing: if it does, stop a service.
+   KB/s) tell you whether the box is under pressure. In the run above, swap rose from 0 to 3.9 GiB while the
+   four started and to 7.3 GiB under load. It then stayed there, with next to nothing swapping in or out and
+   all four containers healthy: idle parts of the server processes had been paged out. A one-off step like
+   that is different from swap that keeps growing: if it does, stop a service.
 
-If you swap in a bigger chat model (e.g. the NVFP4-quantized 27B in `config/engines.yaml`), redo this
-measurement — its footprint is a different shape (less raw weight, more room used by KV cache at a
-given `--max-model-len`) and may leave much less headroom; lower `VLLM_GPU_MEMORY_UTILIZATION` if the
-chat engine fails to start, if `nvidia-smi` shows the total creeping close to the box's full pool, or if
-you see swap climbing per the note above.
+If you swap in a bigger chat model (such as `qwen3.8-27b`), run `check` with its name and repeat this
+measurement — its footprint is a different shape (less raw weight, more room used by KV cache at a given
+`--max-model-len`) and may leave much less headroom; give it less memory if it fails to start, if
+`nvidia-smi` shows the total creeping close to the box's full pool, or if you see swap climbing per the note
+above.
 
 ## 3. Confirm each one still works, concurrently
 
@@ -153,15 +148,14 @@ you only need the chat LLM for now — stop it by name; each container was start
 stopping it also removes it, no extra step needed:
 
 ```bash
-docker stop aie-local-llm-nemotron-parse    # parser (8012)
-docker stop aie-local-llm-nemotron-embed    # embedder (8010)
-docker stop aie-local-llm-nemotron-rerank   # reranker (8011)
-docker stop aie-local-llm-vllm              # chat LLM (8000)
+uv run python -m app.aux_models down parse        # parser (8012)
+uv run python -m app.aux_models down embed-8b     # embedder (8010)
+uv run python -m app.aux_models down rerank-8b    # reranker (8011)
+uv run python -m app.aux_models down qwen3.5-9b   # chat LLM (8000)
 ```
 
-Recheck `docker ps --format '{{.Names}}'` and the memory budget (step 2) after each one if you're
-freeing memory for a specific reason, e.g. before raising another service's
-`--gpu-memory-utilization`.
+Recheck `uv run python -m app.aux_models check` (free memory and what runs) after each one if you're
+freeing memory for a specific reason, e.g. before giving another model more.
 
 To stop everything at once instead:
 
@@ -177,11 +171,12 @@ don't need them again soon.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| A later container exits right after starting, logs mention KV cache / available memory | Launched out of order, or a model bigger than this tutorial's example pushed the cumulative total over the pool | Launch smallest/most memory-predictable first (step 1); lower `VLLM_GPU_MEMORY_UTILIZATION` and retry (step 2 says why not the embedder's or reranker's) |
-| `nvidia-smi --query-compute-apps` total is close to the full pool with nothing obviously wrong yet | Little headroom left for host OS / other local services on this box | Stop a service you're not actively using, or lower `VLLM_GPU_MEMORY_UTILIZATION` |
-| Everything starts, but the chat LLM is slower or drops `max_model_len` | Less KV-cache budget than when it runs alone, since the other three models already claimed part of the pool | Expected trade-off of running concurrently; raise `VLLM_GPU_MEMORY_UTILIZATION` if there's still headroom per step 2, or lower `VLLM_MAX_MODEL_LEN` |
-| One container fails to start with the others already running, but starts fine alone | Confirms a genuine budget conflict, not a config error | Stop everything (`bash docker/stop.sh`), relaunch in the order from step 1, re-measure after each one |
-| All four containers start fine, but swap in `free -g` keeps growing, or `vmstat 1`'s `si`/`so` columns show sustained traffic | Less memory is free than in step 2 — more is running on this host than in that measurement | Close other apps, stop a service you're not using, or lower `VLLM_GPU_MEMORY_UTILIZATION`; re-check `vmstat` after |
+| `up` says `not started` ... `does not fit` | Less memory is free than the four need | Stop what the verdict names, or give the chat model less with `--memory` |
+| A later container exits right after starting, logs mention KV cache / available memory | Memory was taken after the check, a figure in `config/models.yaml` is too low, or `--force` was used | Give the chat model less with `--memory` and retry (step 2 says why not the embedder or reranker) |
+| `nvidia-smi --query-compute-apps` total is close to the full pool with nothing obviously wrong yet | Little headroom left for host OS / other local services on this box | Stop a service you're not actively using, or give the chat model less memory |
+| Everything starts, but the chat LLM is slower under load, or refuses long requests | The KV cache is too small for that many long requests | Raise its `--memory` if there's still headroom per step 2, or lower `--max-model-len` |
+| One container fails to start with the others already running, but starts fine alone | Confirms a genuine budget conflict, not a config error | Stop everything (`bash docker/stop.sh`), relaunch as in step 1, and compare with `check` |
+| All four containers start fine, but swap in `free -g` keeps growing, or `vmstat 1`'s `si`/`so` columns show sustained traffic | Less memory is free than in step 2 — more is running on this host than in that measurement | Close other apps, stop a service you're not using, or give the chat model less memory; re-check `vmstat` after |
 | Chat LLM's response in step 3 is slow, or cut off before the answer | Thinking is on (`VLLM_EXTRA_ARGS`, or another reasoning model) | Relaunch the chat LLM without the override (step 1) |
 
 ## Next step

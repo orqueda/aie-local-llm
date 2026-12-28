@@ -9,4 +9,6 @@ router = APIRouter()
 
 @router.get("/v1/models", response_model=ModelsResponse)
 def list_models(registry: EngineRegistry = Depends(get_engine_registry)) -> ModelsResponse:
-    return ModelsResponse(data=[ModelInfo(id=engine.model) for engine in registry.list_engines()])
+    """The chat models that answer now."""
+    ids = dict.fromkeys(target.model for target in registry.running("chat"))
+    return ModelsResponse(data=[ModelInfo(id=model) for model in ids])

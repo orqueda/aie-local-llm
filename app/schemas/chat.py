@@ -51,3 +51,19 @@ class ModelInfo(BaseModel):
 class ModelsResponse(BaseModel):
     object: str = "list"
     data: list[ModelInfo]
+
+
+class RunningModel(BaseModel):
+    name: str
+    model: str
+    url: str
+
+
+class HealthResponse(BaseModel):
+    """The running models by role; ``/health/{role}`` fills in that one only."""
+
+    status: str
+    chat: list[RunningModel] | None = None
+    embed: list[RunningModel] | None = None
+    rerank: list[RunningModel] | None = None
+    parse: list[RunningModel] | None = None

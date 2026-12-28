@@ -44,10 +44,10 @@ until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8011/health | grep
   sleep 3
 done
 echo "Reranker is ready"
-docker ps --filter name=aie-local-llm-nemotron-rerank --format '{{.Names}} {{.Ports}}'   # confirm 127.0.0.1, not 0.0.0.0
+docker ps --filter name=aie-local-llm-rerank-8b --format '{{.Names}} {{.Ports}}'   # confirm 127.0.0.1, not 0.0.0.0
 ```
 
-If it doesn't come up, check the logs: `docker logs aie-local-llm-nemotron-rerank`.
+If it doesn't come up, check the logs: `docker logs aie-local-llm-rerank-8b`.
 
 ## 2. Score a query/document pair
 
@@ -76,15 +76,16 @@ good source of potassium.") for the same query scores around `-3.83` — clearly
 
 ### Other checkpoints
 
-The same service has other checkpoints as named profiles in `config/aux-models.yaml`: `quality` (8B
-NVFP4), `fast-bf16` (1B BF16) and `fast` (1B NVFP4). Stop the running server first, then:
+`config/models.yaml` lists other checkpoints, each with its own name and port: `rerank-8b-nvfp4` (8B NVFP4,
+port 8016), `rerank-1b` (1B BF16, 8017) and `rerank-1b-nvfp4` (1B NVFP4, 8018). Start one by name:
 
 ```bash
-bash docker/nemotron-rerank/run.sh --profile quality
+uv run python -m app.aux_models down rerank-8b        # optional: they also run side by side if they fit
+uv run python -m app.aux_models up rerank-8b-nvfp4    # 127.0.0.1:8016
 ```
 
-Send the checkpoint's own name as `model`. Its container is named after the profile
-(`aie-local-llm-nemotron-rerank-quality`). Scores from different checkpoints are not on a common scale.
+Send the checkpoint's own name as `model`, to its own port. Its container is named after it
+(`aie-local-llm-rerank-8b-nvfp4`). Scores from different checkpoints are not on a common scale.
 Speed, memory and quality are compared in
 [Benchmarking](benchmarking.md#smaller-and-quantized-checkpoints).
 
@@ -107,7 +108,7 @@ The generated chat-template file is small and harmless to leave in place; remove
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `docker logs` shows a CUDA OOM during model load | Another engine/model container is still running and holding memory | `docker ps` / `bash docker/stop.sh`, then retry |
-| `/health` never returns 200 | Model still downloading/loading, or the chat-template generation step is still running | `docker logs -f aie-local-llm-nemotron-rerank` and wait |
+| `/health` never returns 200 | Model still downloading/loading, or the chat-template generation step is still running | `docker logs -f aie-local-llm-rerank-8b` and wait |
 | `/classify` returns 400 about an unexpected role | `messages` isn't using `role: "query"` / `role: "document"` | Match the request shape in step 2 exactly |
 | Scores look reversed or unhelpful | Forgot `add_special_tokens: false` or `use_activation: false`, or used `/score`/`/rerank` instead of `/classify` | Use the exact request in step 2 |
 | Chat-template generation step fails with a tokenizer error | `HF_TOKEN` missing/invalid, or the model repo changed | Check `.env`, then delete `docker/nemotron-rerank/.generated/` and retry |

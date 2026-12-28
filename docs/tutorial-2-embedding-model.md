@@ -42,10 +42,10 @@ until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8010/health | grep
   sleep 3
 done
 echo "Embedding server is ready"
-docker ps --filter name=aie-local-llm-nemotron-embed --format '{{.Names}} {{.Ports}}'   # confirm 127.0.0.1, not 0.0.0.0
+docker ps --filter name=aie-local-llm-embed-8b --format '{{.Names}} {{.Ports}}'   # confirm 127.0.0.1, not 0.0.0.0
 ```
 
-If it doesn't come up, check the logs: `docker logs aie-local-llm-nemotron-embed`.
+If it doesn't come up, check the logs: `docker logs aie-local-llm-embed-8b`.
 
 ## 2. Request an embedding
 
@@ -90,16 +90,18 @@ card for those request shapes.
 
 ### Other checkpoints
 
-The same service has other checkpoints as named profiles in `config/aux-models.yaml`: `quality` (8B
-NVFP4), `fast-bf16` (1B BF16) and `fast` (1B NVFP4). Stop the running server first, then:
+`config/models.yaml` lists other checkpoints, each with its own name and port: `embed-8b-nvfp4` (8B NVFP4,
+port 8013), `embed-1b` (1B BF16, 8014) and `embed-1b-nvfp4` (1B NVFP4, 8015). Start one by name:
 
 ```bash
-bash docker/nemotron-embed/run.sh --profile quality
+uv run python -m app.aux_models down embed-8b        # optional: they also run side by side if they fit
+uv run python -m app.aux_models up embed-8b-nvfp4    # 127.0.0.1:8013
 ```
 
-Send the checkpoint's own name as `model`. Its container is named after the profile
-(`aie-local-llm-nemotron-embed-quality`). 1B vectors have 2048 dimensions. Keep a separate index for each
-checkpoint. Speed, memory and quality are compared in
+Send the checkpoint's own name as `model`, to its own port. Its container is named after it
+(`aie-local-llm-embed-8b-nvfp4`). 1B vectors have 2048 dimensions. Keep a separate index for each
+checkpoint.
+Speed, memory and quality are compared in
 [Benchmarking](benchmarking.md#smaller-and-quantized-checkpoints).
 
 ## 3. Clean up
@@ -121,8 +123,8 @@ uvx --from 'huggingface_hub[cli]' hf cache rm model/nvidia/Nemotron-3.5-Embed-8B
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `docker logs` shows a CUDA OOM during model load | Another engine/model container is still running and holding memory | `docker ps` / `bash docker/stop.sh`, then retry |
-| `/health` never returns 200 | Model still downloading/loading | `docker logs -f aie-local-llm-nemotron-embed` and wait |
-| `/v1/embeddings` returns 404 or a model-not-found error | `model` in the request body doesn't match `NEMOTRON_EMBED_MODEL` the container was launched with | `curl http://127.0.0.1:8010/v1/models` to see the served name |
+| `/health` never returns 200 | Model still downloading/loading | `docker logs -f aie-local-llm-embed-8b` and wait |
+| `/v1/embeddings` returns 404 or a model-not-found error | `model` in the request body doesn't match the model the container was launched with, or the request went to another checkpoint's port | `uv run python -m app.aux_models status` shows each model and its port |
 | `docker logs` shows "sending unauthenticated requests to the HF Hub" | `HF_TOKEN` isn't set in `.env` | Set it in `.env` (see step 0), then `bash docker/stop.sh` and relaunch |
 | `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv` shows much more than ~17 GB | Normal after heavy use: memory grew to ~25 GB under large batches | Budget for the higher figure, or send smaller batches. Lowering `NEMOTRON_EMBED_GPU_MEMORY_UTILIZATION` does not help: this model has no KV cache for it to size |
 

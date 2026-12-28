@@ -1,21 +1,23 @@
 # Auxiliary services: what a client sends
 
-The embedder, reranker and document parser are called directly, not through the gateway. Start them with
-`uv run python -m app.aux_models up <embed|rerank|parse|all>`; settings and profiles are in
-`config/aux-models.yaml`. All ports are on `127.0.0.1`, with no authentication.
+The embedders, rerankers and document parser are called directly, not through the gateway. Start them with
+`uv run python -m app.aux_models up NAME...` (`list` shows the names); settings are in `config/models.yaml`.
+All ports are on `127.0.0.1`, with no authentication.
 
-Which model a service starts is decided in this order:
+Which model starts is decided in this order:
 
-1. **`--profile NAME`**: that profile's model and pinned revision. `NEMOTRON_<SERVICE>_MODEL` and
-   `NEMOTRON_<SERVICE>_REVISION` are ignored, and a notice names each one that was set.
-2. **`NEMOTRON_<SERVICE>_MODEL`**: a model that a profile lists selects that profile. Any other model runs
-   with neither a profile's flags nor its pinned revision.
-3. Otherwise, the service's default profile.
+1. **A name on the command line** (`up embed-8b-nvfp4`): that entry's model, pinned revision and port.
+   `NEMOTRON_<SERVICE>_MODEL` and `NEMOTRON_<SERVICE>_REVISION` are ignored, and a notice names each one
+   that was set.
+2. **`NEMOTRON_<SERVICE>_MODEL`**, with a `docker/nemotron-*/run.sh` script: a model that the file lists
+   selects its entry, including that entry's port. Any other model runs with the service's shared settings,
+   none of an entry's flags or pinned revision, and needs its memory stated (`--memory GIB` or
+   `NEMOTRON_<SERVICE>_GPU_MEMORY_UTILIZATION`).
+3. Otherwise, the script's default: `embed-8b`, `rerank-8b` or `parse`.
 
-Without `--profile`, `NEMOTRON_<SERVICE>_REVISION` replaces the revision. The other `NEMOTRON_<SERVICE>_*`
+When no name is given, `NEMOTRON_<SERVICE>_REVISION` replaces the revision. The other `NEMOTRON_<SERVICE>_*`
 variables (port, image, memory fraction, input length, draft tokens, extra arguments) apply in every case,
-and `--port` overrides the port variable. With `up all --profile NAME`, a service that has no profile of that
-name is treated as if `--profile` had not been given.
+and `--port` overrides the port variable.
 
 For all three:
 
@@ -25,7 +27,7 @@ For all three:
 - Figures for batch size and concurrency below are where throughput peaked in
   [Benchmarking](benchmarking.md); measured with one service under load at a time.
 
-## Embedder, port 8010
+## Embedder
 
 `POST /v1/embeddings`
 
@@ -46,14 +48,14 @@ For all three:
   tested here; `--text-only` turns it off.
 - **Do not mix vectors** from different checkpoints in one index.
 
-| Profile | Model | Dimensions | Send | GPU memory to budget |
-|:--|:--|--:|:--|--:|
-| `reference` | `nvidia/Nemotron-3.5-Embed-8B-BF16` | 4096 | 16 per request, 4 in flight | 25 GB |
-| `quality` | `nvidia/Nemotron-3.5-Embed-8B-NVFP4` | 4096 | 1 per request, 16 in flight | 18 GB |
-| `fast-bf16` | `nvidia/Nemotron-3.5-Embed-1B-BF16` | 2048 | 16 per request, 4 in flight | 8 GB |
-| `fast` | `nvidia/Nemotron-3.5-Embed-1B-NVFP4` | 2048 | 1 per request, 16 in flight | 6 GB |
+| Name | Port | Model | Dimensions | Send | GPU memory to budget |
+|:--|--:|:--|--:|:--|--:|
+| `embed-8b` | 8010 | `nvidia/Nemotron-3.5-Embed-8B-BF16` | 4096 | 16 per request, 4 in flight | 26 GB |
+| `embed-8b-nvfp4` | 8013 | `nvidia/Nemotron-3.5-Embed-8B-NVFP4` | 4096 | 1 per request, 16 in flight | 18 GB |
+| `embed-1b` | 8014 | `nvidia/Nemotron-3.5-Embed-1B-BF16` | 2048 | 16 per request, 4 in flight | 8 GB |
+| `embed-1b-nvfp4` | 8015 | `nvidia/Nemotron-3.5-Embed-1B-NVFP4` | 2048 | 1 per request, 16 in flight | 6 GB |
 
-## Reranker, port 8011
+## Reranker
 
 `POST /classify`, not `/score` or `/rerank`: the model card warns that those can mishandle image
 placeholders.
@@ -78,12 +80,15 @@ placeholders.
   writes it to `docker/nemotron-rerank/.generated/`). Keep the two `false` flags.
 - **Input limit:** 32,768 tokens per pair.
 
-| Profile | Model | Send | GPU memory to budget |
-|:--|:--|:--|--:|
-| `reference` | `nvidia/Nemotron-3.5-Rerank-8B-BF16` | 32 pairs in flight, or 8 per request, 4 in flight | 29 GB |
-| `quality` | `nvidia/Nemotron-3.5-Rerank-8B-NVFP4` | 1 per request, 8 in flight | 18 GB |
-| `fast-bf16` | `nvidia/Nemotron-3.5-Rerank-1B-BF16` | 32 per request, 4 in flight | 9 GB |
-| `fast` | `nvidia/Nemotron-3.5-Rerank-1B-NVFP4` | 1 per request, 8 in flight | 6 GB |
+| Name | Port | Model | Send | GPU memory to budget |
+|:--|--:|:--|:--|--:|
+| `rerank-8b` | 8011 | `nvidia/Nemotron-3.5-Rerank-8B-BF16` | 32 pairs in flight, or 8 per request, 4 in flight | 29 GB |
+| `rerank-8b-nvfp4` | 8016 | `nvidia/Nemotron-3.5-Rerank-8B-NVFP4` | 1 per request, 8 in flight | 18 GB |
+| `rerank-1b` | 8017 | `nvidia/Nemotron-3.5-Rerank-1B-BF16` | 32 per request, 4 in flight | 9 GB |
+| `rerank-1b-nvfp4` | 8018 | `nvidia/Nemotron-3.5-Rerank-1B-NVFP4` | 1 per request, 8 in flight | 6 GB |
+
+The launcher plans `rerank-8b` at 29 GiB, its peak with requests of 64 pairs. With smaller requests and the
+other services busy it took about 22 GB; `--memory 22` plans it at that and leaves more room for others.
 
 ## Parser, port 8012
 

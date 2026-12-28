@@ -1,11 +1,13 @@
 from app.services.chat.service import ChatService
 from app.services.engines.base import ChatMessage, StreamEnd, TextDelta
 from app.services.engines.fake import FakeEngine
-from app.services.engines.registry import EngineRegistry
+from app.services.engines.health import Prober
+from app.services.engines.registry import EngineRegistry, Target
 
 
 def make_chat_service(engine: FakeEngine) -> ChatService:
-    registry = EngineRegistry(engines={"fake": engine}, active_name="fake")
+    target = Target("fake", "chat", engine.model, "http://127.0.0.1/v1", "fake", engine)
+    registry = EngineRegistry([target], Prober(lambda url: True))
     return ChatService(registry=registry)
 
 

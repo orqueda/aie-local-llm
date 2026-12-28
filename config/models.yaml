@@ -1,0 +1,317 @@
+# Every model this repository can start or route to. The launcher (app/aux_models) and the gateway both
+# read this file. Start one with:  uv run python -m app.aux_models up NAME
+#
+# Any set of models may run at once. Before each start the launcher works out how much memory is free and
+# refuses a model that does not fit (see "check" and --force).
+#
+# An entry takes its settings from the template it "extends" and may replace any of them; "flags" are merged.
+# A flag's value is sent as written: a mapping as JSON, a list as several values ("8..248..8" expands to
+# 8, 16, ... 248), true as a bare switch, null as left out. A template's env_prefix names the variables that
+# override its entries (CHAT_PORT, NEMOTRON_EMBED_MAX_MODEL_LEN and so on).
+#
+# memory, in GiB:
+#   gpu_gib      what the server is given or grows to under load; for vLLM and SGLang it sets the memory
+#                fraction (gpu_gib / total)
+#   host_gib     ordinary memory of the server process and its caches
+#   min_gpu_gib  smallest gpu_gib worth suggesting when the model does not fit
+# Figures marked "estimate" have not been measured at this size.
+#
+# A server run elsewhere takes "base_url" and no runtime: the gateway routes to it, the launcher ignores it.
+# Ports: chat 8000-8009, embedding, reranking and parsing 8010-8019, SGLang 30000.
+
+# Compile and kernel-tuning caches, kept between starts. null turns this off.
+cache_dir: ~/.cache/aie-local-llm
+
+memory:
+  # Never planned for: the operating system, a desktop session, other programs.
+  reserve_gib: 8
+
+templates:
+  vllm-chat:
+    role: chat  # chat | embed | rerank | parse: routing and health grouping
+    kind: chat  # chat | embeddings | classify: the API the server speaks
+    runtime: vllm  # vllm | sglang | llamacpp: how the command is built and memory is capped
+    image: vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
+    max_model_len: 32768
+    env_prefix: CHAT_
+    flags:
+      --dtype: bfloat16
+
+  # vLLM with the LMCache KV-cache connector; the pinned image includes LMCache.
+  lmcache-chat:
+    role: chat
+    kind: chat
+    runtime: vllm
+    image: vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
+    max_model_len: 4096
+    env_prefix: VLLM_
+    entrypoint: vllm
+    command: [serve]
+    flags:
+      --dtype: bfloat16
+      --kv-transfer-config: {kv_connector: LMCacheConnectorV1, kv_role: kv_both}
+    # A variable of the same name in the environment replaces the value here.
+    env:
+      LMCACHE_CHUNK_SIZE: "256"
+      LMCACHE_LOCAL_CPU: "True"
+      LMCACHE_MAX_LOCAL_CPU_SIZE: "20"
+
+  sglang-chat:
+    role: chat
+    kind: chat
+    runtime: sglang
+    image: lmsysorg/sglang:v0.5.23@sha256:f832b5c39559c9caa900b22ad37c76fcce66470676855c42052102c537812f1f
+    max_model_len: 4096
+    env_prefix: SGLANG_
+    flags:
+      --dtype: bfloat16
+      --attention-backend: flashinfer
+
+  llamacpp-chat:
+    role: chat
+    kind: chat
+    runtime: llamacpp
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda13-b12199@sha256:19c9cdce4b2c28945e8eb5e10643a4d90876e918140210e18aebfc4ea7909536
+    # The total across all slots; llama.cpp allocates the whole KV cache at the start.
+    max_model_len: 8192
+    env_prefix: LLAMACPP_
+    flags:
+      --parallel: 1
+      --n-gpu-layers: 999
+      --flash-attn: "on"
+      --jinja: true
+
+  embed:
+    role: embed
+    kind: embeddings
+    runtime: vllm
+    # The NVFP4 checkpoints need vLLM 0.34.0.
+    image: vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
+    max_model_len: 32768
+    env_prefix: NEMOTRON_EMBED_
+    flags:
+      --dtype: bfloat16
+      --compilation-config: {compile_mm_encoder: true}
+      --chat-template-content-format: openai
+    # Applied by --text-only: no image support.
+    text_only_flags:
+      --compilation-config: null
+      --limit-mm-per-prompt: {image: 0}
+
+  rerank:
+    role: rerank
+    kind: classify
+    runtime: vllm
+    image: vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
+    max_model_len: 32768
+    env_prefix: NEMOTRON_RERANK_
+    # Generate the model's chat template from its tokenizer and start the server with it.
+    chat_template: true
+    flags:
+      # /classify; the model card warns that /score and /rerank can mishandle image placeholders.
+      --runner: pooling
+      --dtype: bfloat16
+      --compilation-config: {compile_mm_encoder: true}
+      --limit-mm-per-prompt: {image: 1}
+      --pooler-config: {seq_pooling_type: MEAN, use_activation: false}
+      --chat-template-content-format: openai
+    text_only_flags:
+      --compilation-config: null
+      --limit-mm-per-prompt: {image: 0}
+
+  parse:
+    role: parse
+    kind: chat
+    runtime: vllm
+    # On 0.34.0 this model starts only with more memory than on 0.33.0.
+    image: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+    max_model_len: 16384
+    env_prefix: NEMOTRON_PARSE_
+    # Speculative decoding with the DFlash2 draft model in the model's repository: tokens drafted per
+    # step, up to 32; 0 turns it off. It needs a memory fraction above 0.03.
+    draft_tokens: 16
+    flags:
+      --trust-remote-code: true
+
+models:
+  # ---------------------------------------------------------------------------------------- chat
+  qwen3.5-9b:
+    extends: vllm-chat
+    description: Qwen3.5-9B, the default small chat model. Thinking off unless a request turns it on.
+    model: Qwen/Qwen3.5-9B
+    revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+    port: 8000
+    memory: {gpu_gib: 35, host_gib: 5}
+    flags:
+      --reasoning-parser: qwen3
+      --default-chat-template-kwargs: {enable_thinking: false}
+
+  gpt-oss-120b:
+    extends: vllm-chat
+    description: gpt-oss-120b, mixture of experts with MXFP4 weights (about 61 GiB).
+    model: openai/gpt-oss-120b
+    revision: b5c939de8f754692c1647ca79fbf85e8c1e70f8a
+    port: 8003
+    memory: {gpu_gib: 75, host_gib: 10}  # estimate
+    flags:
+      --reasoning-parser: openai_gptoss
+      --tool-call-parser: openai
+      --enable-auto-tool-choice: true
+    env:
+      TIKTOKEN_ENCODINGS_BASE: /tmp/.cache/tiktoken
+    # Two more copies of the same weights. vLLM's own download would fetch original/ too.
+    skip_files: ["original/*", "metal/*"]
+    files:
+      # The vocabulary of the model's chat format; without it the server fetches it at each start.
+      - path: tiktoken/o200k_base.tiktoken
+        url: https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken
+        sha256: 446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d
+
+  gemma-4-26b:
+    extends: vllm-chat
+    description: Gemma 4 26B-A4B, mixture of experts with NVFP4 weights (about 18 GiB).
+    model: nvidia/Gemma-4-26B-A4B-NVFP4
+    revision: a19cfe00be84568a6867111c9a68c9c44fdcffe6
+    port: 8004
+    # Measured beside qwen3.5-9b: 26.2 GPU + 6.5 host, with room for 7 requests of 32,768 tokens at once.
+    memory: {gpu_gib: 30, host_gib: 8, min_gpu_gib: 25}
+    flags:
+      # Thinking stays off unless a request turns it on.
+      --reasoning-parser: gemma4
+      --tool-call-parser: gemma4
+      --enable-auto-tool-choice: true
+
+  qwen3.8-27b:
+    extends: vllm-chat
+    description: Qwen3.8-27B with NVFP4 weights (about 20 GiB). Text only.
+    model: nvidia/Qwen3.8-27B-NVFP4
+    revision: 482ca0f3832238542f8f5295dde86b5f22711d80
+    port: 8005
+    memory: {gpu_gib: 32, host_gib: 8}  # estimate
+    flags: &qwen38-flags
+      --kv-cache-dtype: fp8
+      # Text only: the image and video parts are not loaded.
+      --language-model-only: true
+      # Thinking stays off unless a request turns it on.
+      --reasoning-parser: qwen3
+      --default-chat-template-kwargs: {enable_thinking: false}
+      --tool-call-parser: qwen3_coder
+      --enable-auto-tool-choice: true
+
+  qwen3.8-27b-long:
+    extends: vllm-chat
+    description: Qwen3.8-27B with the full context of 262,144 tokens.
+    model: nvidia/Qwen3.8-27B-NVFP4
+    revision: 482ca0f3832238542f8f5295dde86b5f22711d80
+    port: 8006
+    max_model_len: 262144
+    memory: {gpu_gib: 42, host_gib: 8}
+    flags: *qwen38-flags
+
+  qwen2.5-3b-lmcache:
+    extends: lmcache-chat
+    description: Qwen2.5-3B on vLLM with the LMCache KV-cache connector.
+    model: Qwen/Qwen2.5-3B-Instruct
+    port: 8001
+    # The LMCache cache in host memory is counted in host_gib.
+    memory: {gpu_gib: 49, host_gib: 25}  # estimate
+
+  qwen2.5-3b-sglang:
+    extends: sglang-chat
+    description: Qwen2.5-3B on SGLang.
+    model: Qwen/Qwen2.5-3B-Instruct
+    port: 30000
+    memory: {gpu_gib: 49, host_gib: 5}  # estimate
+
+  qwen3.8-27b-gguf:
+    extends: llamacpp-chat
+    description: Qwen3.8-27B as an 8-bit GGUF file on llama.cpp. Download the file first.
+    model: ggml-org/Qwen3.8-27B-GGUF
+    gguf: Qwen3.8-27B-Q8_0.gguf
+    port: 8002
+    memory: {gpu_gib: 32, host_gib: 4}  # estimate
+
+  # ------------------------------------------------------------------------------------ embedding
+  embed-8b:
+    extends: embed
+    description: 8B BF16, 4096 dimensions. The reference for quality.
+    model: nvidia/Nemotron-3.5-Embed-8B-BF16
+    revision: a9e9f4e2bcfbebc07bfc37f415e90ec88e3ed894
+    port: 8010
+    memory: {gpu_gib: 25, host_gib: 4.5}
+
+  embed-8b-nvfp4:
+    extends: embed
+    description: 8B NVFP4, 4096 dimensions. Close to the reference, faster, less memory.
+    model: nvidia/Nemotron-3.5-Embed-8B-NVFP4
+    revision: 4b87b4556ec5320fe8fec698c2f56c8dbd3c2040
+    port: 8013
+    memory: {gpu_gib: 18, host_gib: 4.5}
+    flags:
+      --runner: pooling
+      --limit-mm-per-prompt: {image: 1}
+      --pooler-config: {seq_pooling_type: MEAN, use_activation: true}
+
+  embed-1b:
+    extends: embed
+    description: 1B BF16, 2048 dimensions. For development; ranks worse than the 8B.
+    model: nvidia/Nemotron-3.5-Embed-1B-BF16
+    revision: ab4d88adee8bd90a9435da5cc3c44088d9e9faa1
+    port: 8014
+    memory: {gpu_gib: 8, host_gib: 4.5}
+
+  embed-1b-nvfp4:
+    extends: embed
+    description: 1B NVFP4, 2048 dimensions. For smoke runs; ranks worse than the 8B.
+    model: nvidia/Nemotron-3.5-Embed-1B-NVFP4
+    revision: 568022c49584f4b9b596f43070ec9b1f5e7480e5
+    port: 8015
+    memory: {gpu_gib: 6, host_gib: 4.5}
+    flags:
+      # From the model card.
+      --cudagraph-capture-sizes:
+        [1, 2, 4, 8..248..8, 256..4096..16, 4224..8192..128, 8448..16384..256, 16896..32768..512]
+
+  # ------------------------------------------------------------------------------------ reranking
+  rerank-8b:
+    extends: rerank
+    description: 8B BF16. The reference for quality.
+    model: nvidia/Nemotron-3.5-Rerank-8B-BF16
+    revision: a83e1ff1cc02745110586d723807b0ee0e09c422
+    port: 8011
+    # Its peak alone, with requests of 64 pairs. With the other services busy it has stayed near 22 GiB.
+    memory: {gpu_gib: 29, host_gib: 4.5}
+
+  rerank-8b-nvfp4:
+    extends: rerank
+    description: 8B NVFP4. Close to the reference, faster, less memory.
+    model: nvidia/Nemotron-3.5-Rerank-8B-NVFP4
+    revision: b96668bf1022b52a9ea357ea118104c6327bb72d
+    port: 8016
+    memory: {gpu_gib: 18, host_gib: 4.5}
+
+  rerank-1b:
+    extends: rerank
+    description: 1B BF16. For development; ranks worse than the 8B.
+    model: nvidia/Nemotron-3.5-Rerank-1B-BF16
+    revision: d92998e5f2759b9668c592dc1a7bd41fc8448ef6
+    port: 8017
+    memory: {gpu_gib: 9, host_gib: 4.5}
+
+  rerank-1b-nvfp4:
+    extends: rerank
+    description: 1B NVFP4. For smoke runs; ranks worse than the 8B.
+    model: nvidia/Nemotron-3.5-Rerank-1B-NVFP4
+    revision: 0f4b9b908e6ea0ae6669e9158672f899ef9fb307
+    port: 8018
+    memory: {gpu_gib: 6, host_gib: 4.5}
+
+  # -------------------------------------------------------------------------------------- parsing
+  parse:
+    extends: parse
+    description: Document parser, BF16, with its draft model.
+    model: nvidia/Nemotron-3.5-Parse
+    revision: c06ae3d0360b0c7ad02dd2c8ca678eb8d379f423
+    port: 8012
+    # 4.9 GiB keeps the memory fraction of 0.04 on a 128 GB machine, below which it has not started.
+    memory: {gpu_gib: 4.9, host_gib: 4}

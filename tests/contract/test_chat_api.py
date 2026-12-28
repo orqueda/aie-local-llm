@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from app.services.engines.fake import FakeEngine
@@ -22,6 +23,22 @@ def test_chat_completions_unknown_model_returns_502(client: TestClient) -> None:
         json={"model": "does-not-exist", "messages": [{"role": "user", "content": "hi"}]},
     )
     assert response.status_code == 502
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_chat_completions_for_a_model_that_is_not_running_is_503(
+    client: TestClient, stream: bool
+) -> None:
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "idle-model",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": stream,
+        },
+    )
+    assert response.status_code == 503
+    assert "up idle" in response.json()["detail"]
 
 
 def test_chat_completions_rejects_invalid_payload(client: TestClient) -> None:

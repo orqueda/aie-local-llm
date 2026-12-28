@@ -1,4 +1,4 @@
-"""The auxiliary model launcher, run against a stand-in ``docker``: no GPU, container or network."""
+"""The model launcher, run against a stand-in ``docker``: no GPU, container or network."""
 
 import dataclasses
 import hashlib
@@ -13,13 +13,36 @@ from typing import Any
 import pytest
 
 from app.aux_models.__main__ import main
-from app.aux_models.config import AuxConfig, CacheFile, Server, flag_args, load_config, resolve
-from app.aux_models.launcher import LABEL, MODEL_LABEL, PROFILE_LABEL, Launcher, LauncherError
+from app.aux_models.config import Options, Server, flag_args, resolve
+from app.aux_models.launcher import (
+    GPU_LABEL,
+    HOST_LABEL,
+    MODEL_LABEL,
+    NAME_LABEL,
+    PORT_LABEL,
+    ROLE_LABEL,
+    Launcher,
+    LauncherError,
+)
+from app.aux_models.memory import HostMemory
+from app.core.catalogue import CacheFile, Catalogue, get_catalogue
 
 REPO = Path(__file__).parents[2]
-CONFIG = load_config()
-PARSE_REVISION = CONFIG.services["parse"].profiles["reference"].revision
+CATALOGUE = get_catalogue()
+TOTAL = 121.69
+PARSE_REVISION = CATALOGUE.models["parse"].revision
 assert PARSE_REVISION
+EMBED = "aie-local-llm-embed-8b"
+
+
+def server(name: str, **kwargs: Any) -> Server:
+    return resolve(CATALOGUE, name, **kwargs)
+
+
+def wrapper(name: str, prefix: str, **env: str) -> Server:
+    """What a ``run.sh`` asks for: a default model and its variables."""
+    variables = {prefix + key: value for key, value in env.items()}
+    return resolve(CATALOGUE, name, env=variables, env_prefix=prefix, named=False)
 
 
 class FakeDocker:
@@ -44,15 +67,10 @@ class FakeDocker:
         call = list(args[1:])
         self.calls.append(call)
         code, out = 0, ""
-        if call[0] == "ps" and call[-1] == "{{.Names}}":
-            wanted = call[call.index("--filter") + 1].removeprefix("name=")
-            out = "".join(f"{name}\n" for name in self.containers if wanted in name)
-        elif call[:2] == ["image", "inspect"]:
+        if call[:2] == ["image", "inspect"]:
             code = 0 if self.images_present else 1
         elif call[0] == "ps" and "--format" in call:
-            out = "".join(
-                self._row(n, c) for n, c in self.containers.items() if self._match(c, call)
-            )
+            out = "".join(self._row(n, c) for n, c in self.containers.items() if NAME_LABEL in c)
         elif call[0] == "ps":
             name = call[-1].removeprefix("name=^").removesuffix("$")
             out = f"id-{name}\n" if name in self.containers else ""
@@ -60,8 +78,7 @@ class FakeDocker:
             labels = dict(
                 v.split("=", 1) for f, v in zip(call, call[1:], strict=False) if f == "--label"
             )
-            port = call[call.index("-p") + 1].split(":")[1]
-            self.containers[call[call.index("--name") + 1]] = labels | {"port": port}
+            self.containers[call[call.index("--name") + 1]] = labels
         elif call[0] == "run" and "original/*" in call:
             if self.has_model:
                 cache_model(self.home, "openai--gpt-oss-120b", call[call.index("original/*") - 1])
@@ -71,7 +88,7 @@ class FakeDocker:
         elif call[0] == "run":
             (self.templates / call[-1].removeprefix("/out/")).write_text("template")
         elif call[0] == "port":
-            out = f"8000/tcp -> {self.publish}:{self.containers[call[1]]['port']}\n"
+            out = f"8000/tcp -> {self.publish}:{self.containers[call[1]][PORT_LABEL]}\n"
         elif call[0] == "stop":
             del self.containers[call[1]]
         elif call[0] == "logs":
@@ -81,23 +98,10 @@ class FakeDocker:
         return subprocess.CompletedProcess(list(args), code, out, "")
 
     @staticmethod
-    def _match(labels: dict[str, str], call: list[str]) -> bool:
-        wanted = [
-            v.removeprefix("label=")
-            for f, v in zip(call, call[1:], strict=False)
-            if f == "--filter"
-        ]
-        return all(
-            (w.split("=", 1)[0] in labels)
-            and ("=" not in w or labels[w.split("=", 1)[0]] == w.split("=", 1)[1])
-            for w in wanted
-        )
-
-    @staticmethod
     def _row(name: str, labels: dict[str, str]) -> str:
-        ports = f"127.0.0.1:{labels['port']}->8000/tcp"
-        fields = [name, labels[LABEL], labels[PROFILE_LABEL], labels[MODEL_LABEL], "running", ports]
-        return "\t".join(fields) + "\n"
+        keys = (NAME_LABEL, MODEL_LABEL, ROLE_LABEL, PORT_LABEL, GPU_LABEL, HOST_LABEL)
+        ports = f"127.0.0.1:{labels[PORT_LABEL]}->8000/tcp"
+        return "\t".join([name, *[labels[k] for k in keys], "running", ports]) + "\n"
 
     def server_calls(self) -> list[list[str]]:
         return [c for c in self.calls if c[:2] == ["run", "-d"]]
@@ -134,7 +138,10 @@ def make_launcher(docker: FakeDocker, **kwargs: Any) -> Launcher:
         "in_use": lambda port: False,
         "ready": lambda *a: 12.0,
         "echo": lambda text: None,
-        "memory": lambda: (115.0, 121.7),
+        "memory": lambda: HostMemory(115.0, TOTAL),
+        "usage": lambda name: (None, None),
+        "alive": lambda port: True,
+        "sleep": lambda seconds: None,
         "download": lambda url: b"vocabulary",
     }
     return Launcher("~/.cache/aux", **{**defaults, **kwargs})
@@ -149,25 +156,49 @@ def flag(call: list[str], name: str) -> str:
 # --------------------------------------------------------------------------------------------
 
 
-def test_every_profile_is_pinned_and_images_are_digests() -> None:
-    assert list(CONFIG.services) == ["embed", "rerank", "parse", "chat"]
-    for name, service in CONFIG.services.items():
-        assert "@sha256:" in service.image
-        assert service.exclusive == (name == "chat")
-        assert service.profile == ("gpt-oss-120b" if name == "chat" else "reference")
-        for profile in service.profiles.values():
-            assert re.fullmatch("[0-9a-f]{40}", profile.revision or "")
+def test_images_and_checkpoints_are_pinned() -> None:
+    for name, entry in CATALOGUE.models.items():
+        assert "@sha256:" in str(entry.image)
+        if entry.role != "chat":
+            assert re.fullmatch("[0-9a-f]{40}", entry.revision or ""), name
 
 
 @pytest.mark.parametrize(
     ("change", "message"),
-    [({"image": "vllm:latest"}, "pinned by digest"), ({"profile": "none"}, "not one of")],
+    [
+        ({"image": "vllm:latest"}, "pinned by digest"),
+        ({"port": 8000}, "share port 8000"),
+        ({"memory": None}, "missing: memory"),
+        ({"base_url": "http://127.0.0.1:9/v1"}, "leave out the runtime"),
+        ({"extends": "none"}, "unknown template"),
+    ],
 )
-def test_bad_config_is_rejected(change: dict[str, str], message: str) -> None:
-    data = CONFIG.model_dump()
-    data["services"]["embed"] |= change
+def test_bad_config_is_rejected(change: dict[str, Any], message: str) -> None:
+    data = CATALOGUE.model_dump()
+    data["models"]["embed-8b"] |= change
     with pytest.raises(ValueError, match=message):
-        AuxConfig.model_validate(data)
+        Catalogue.model_validate(data)
+
+
+def test_entry_settings_replace_the_template_and_flags_are_merged() -> None:
+    long = CATALOGUE.models["qwen3.8-27b-long"]
+    assert long.max_model_len == 262144 and CATALOGUE.models["qwen3.8-27b"].max_model_len == 32768
+    assert long.flags["--dtype"] == "bfloat16" and long.flags["--reasoning-parser"] == "qwen3"
+
+
+def test_a_server_run_elsewhere_is_not_started() -> None:
+    data = CATALOGUE.model_dump()
+    data["models"] = {
+        "remote": {
+            "description": "Elsewhere.",
+            "role": "chat",
+            "kind": "chat",
+            "model": "org/model",
+            "base_url": "http://192.0.2.1:8000/v1",
+        }
+    }
+    with pytest.raises(ValueError, match="run elsewhere"):
+        resolve(Catalogue.model_validate(data), "remote")
 
 
 def test_flag_values_are_rendered_and_ranges_expanded() -> None:
@@ -177,81 +208,81 @@ def test_flag_values_are_rendered_and_ranges_expanded() -> None:
     assert args == ["--a", '{"x":true}', "--b", "1", "4", "8", "12", "--c", "--e", "0.5"]
 
 
-def test_listed_model_override_selects_its_profile() -> None:
-    env = {"NEMOTRON_EMBED_MODEL": "nvidia/Nemotron-3.5-Embed-8B-NVFP4"}
-    server = resolve(CONFIG, "embed", env=env)
-    assert server.profile == "quality" and server.flags["--runner"] == "pooling"
-    assert server.revision == CONFIG.services["embed"].profiles["quality"].revision
+def test_listed_model_variable_selects_its_entry() -> None:
+    chosen = wrapper("embed-8b", "NEMOTRON_EMBED_", MODEL="nvidia/Nemotron-3.5-Embed-8B-NVFP4")
+    assert (chosen.name, chosen.port) == ("embed-8b-nvfp4", 8013)
+    assert chosen.flags["--runner"] == "pooling"
+    assert chosen.revision == CATALOGUE.models["embed-8b-nvfp4"].revision
 
 
-def test_unlisted_model_takes_no_profile_flags_or_revision() -> None:
-    server = resolve(CONFIG, "embed", env={"NEMOTRON_EMBED_MODEL": "org/other"})
-    assert server.profile == "reference" and server.model == "org/other"
-    assert server.revision is None and server.flags == CONFIG.services["embed"].flags
-    assert not server.ignored
+def test_unlisted_model_takes_no_entry_flags_or_revision() -> None:
+    with pytest.raises(ValueError, match="--memory GIB or NEMOTRON_EMBED_GPU"):
+        wrapper("embed-8b", "NEMOTRON_EMBED_", MODEL="org/Other_Model")
+    other = wrapper(
+        "embed-8b", "NEMOTRON_EMBED_", MODEL="org/Other_Model", GPU_MEMORY_UTILIZATION="0.2"
+    )
+    assert (other.name, other.model, other.revision) == ("other_model", "org/Other_Model", None)
+    assert other.flags == CATALOGUE.templates["embed"]["flags"]
+    assert (other.port, other.gpu_memory_utilization, other.gpu_gib) == (8010, "0.2", None)
 
 
-def test_revision_override_applies_without_a_profile() -> None:
-    server = resolve(CONFIG, "embed", env={"NEMOTRON_EMBED_REVISION": "abc"})
-    assert server.revision == "abc" and not server.ignored
-    env = {"NEMOTRON_EMBED_MODEL": "org/other", "NEMOTRON_EMBED_REVISION": "abc"}
-    assert resolve(CONFIG, "embed", env=env).revision == "abc"
+def test_model_option_needs_its_memory() -> None:
+    with pytest.raises(ValueError, match="--memory GIB"):
+        server("qwen3.5-9b", options=Options(model="org/other"))
+    other = server("qwen3.5-9b", options=Options(model="org/other", memory_gib=30))
+    assert other.gpu_gib == 30 and "--reasoning-parser" not in other.flags
 
 
-# A listed model, an unlisted one and a revision: what a named profile must not take.
-MODEL_VARIABLES = [
-    ("MODEL", "nvidia/Nemotron-3.5-{}-8B-BF16"),
-    ("MODEL", "org/other"),
-    ("REVISION", "abc"),
-]
+def test_revision_variable_applies_to_a_wrapper() -> None:
+    assert wrapper("embed-8b", "NEMOTRON_EMBED_", REVISION="abc").revision == "abc"
 
 
-@pytest.mark.parametrize("service", ["embed", "rerank"])
-@pytest.mark.parametrize(("key", "value"), MODEL_VARIABLES)
-def test_named_profile_decides_the_model_and_revision(service: str, key: str, value: str) -> None:
-    variable = f"NEMOTRON_{service.upper()}_{key}"
-    env = {variable: value.format(service.title())}
-    server = resolve(CONFIG, service, "quality", env=env)
-    profile = CONFIG.services[service].profiles["quality"]
-    assert (server.model, server.revision) == (profile.model, profile.revision)
-    assert server.flags == resolve(CONFIG, service, "quality").flags
-    assert server.container.endswith(f"{service}-quality") and server.ignored == (variable,)
+def test_a_named_model_ignores_the_model_variables() -> None:
+    env = {"NEMOTRON_PARSE_MODEL": "org/other", "NEMOTRON_PARSE_REVISION": "abc"}
+    chosen = server("parse", env=env)
+    assert chosen.model == "nvidia/Nemotron-3.5-Parse" and chosen.revision == PARSE_REVISION
+    assert chosen.ignored == ("NEMOTRON_PARSE_MODEL", "NEMOTRON_PARSE_REVISION")
 
 
-def test_named_profile_keeps_the_other_overrides() -> None:
+def test_environment_overrides_and_options_win() -> None:
     env = {
-        "NEMOTRON_PARSE_MODEL": "org/other",
-        "NEMOTRON_PARSE_REVISION": "abc",
         "NEMOTRON_PARSE_IMAGE": "vllm:test",
         "NEMOTRON_PARSE_PORT": "9012",
         "NEMOTRON_PARSE_GPU_MEMORY_UTILIZATION": "0.05",
         "NEMOTRON_PARSE_MAX_MODEL_LEN": "4096",
         "NEMOTRON_PARSE_DRAFT_TOKENS": "8",
-        "NEMOTRON_PARSE_EXTRA_ARGS": "--seed 1",
+        "NEMOTRON_PARSE_EXTRA_ARGS": '--seed 1 --limit {"image":2}',
     }
-    server = resolve(CONFIG, "parse", "reference", env=env)
-    assert (server.image, server.port, server.draft_tokens) == ("vllm:test", 9012, 8)
-    assert (server.gpu_memory_utilization, server.max_model_len) == ("0.05", "4096")
-    assert server.extra_args == ["--seed", "1"] and server.revision == PARSE_REVISION
-    assert server.ignored == ("NEMOTRON_PARSE_MODEL", "NEMOTRON_PARSE_REVISION")
-
-
-def test_environment_overrides() -> None:
-    env = {
-        "NEMOTRON_RERANK_PORT": "9011",
-        "NEMOTRON_RERANK_GPU_MEMORY_UTILIZATION": "0.2",
-        "NEMOTRON_RERANK_EXTRA_ARGS": '--limit-mm-per-prompt {"image":2}',
-    }
-    server = resolve(CONFIG, "rerank", env=env)
-    assert server.port == 9011 and server.gpu_memory_utilization == "0.2"
-    assert server.extra_args == ["--limit-mm-per-prompt", '{"image":2}']
-    assert resolve(CONFIG, "rerank", port=7000, env=env).port == 7000
+    chosen = server("parse", env=env)
+    assert (chosen.image, chosen.port, chosen.draft_tokens) == ("vllm:test", 9012, 8)
+    assert (chosen.gpu_memory_utilization, chosen.max_model_len) == ("0.05", 4096)
+    assert chosen.extra_args == ["--seed", "1", "--limit", '{"image":2}']
+    named = server("parse", env=env, options=Options(port=7000, memory_gib=6, max_model_len=64))
+    assert (named.port, named.gpu_gib, named.max_model_len) == (7000, 6, 64)
+    assert named.gpu_memory_utilization is None
 
 
 @pytest.mark.parametrize("value", ["33", "-1", "many"])
 def test_invalid_draft_length(value: str) -> None:
     with pytest.raises(ValueError, match="from 0 to 32"):
-        resolve(CONFIG, "parse", env={"NEMOTRON_PARSE_DRAFT_TOKENS": value})
+        server("parse", env={"NEMOTRON_PARSE_DRAFT_TOKENS": value})
+
+
+def test_warns_when_the_memory_figures_do_not_cover_the_request() -> None:
+    longer = server("qwen3.5-9b", options=Options(max_model_len=65536))
+    assert "not 65536" in longer.warnings[0]
+    small = server("gemma-4-26b", options=Options(memory_gib=20))
+    assert "below 25 GiB" in small.warnings[0]
+    assert not server("gemma-4-26b").warnings
+
+
+def test_memory_becomes_a_fraction_of_this_machine(docker: FakeDocker) -> None:
+    sized = make_launcher(docker).sized(server("qwen3.5-9b"))
+    assert sized.gpu_memory_utilization == "0.2877"  # 35 of 121.69, rounded up
+    # The parser has not started below 0.04.
+    assert make_launcher(docker).sized(server("parse")).gpu_memory_utilization == "0.0403"
+    bigger = make_launcher(docker, memory=lambda: HostMemory(500.0, 512.0, ((95.0, 96.0),)))
+    assert bigger.sized(server("qwen3.5-9b")).gpu_memory_utilization == "0.3646"
 
 
 # --------------------------------------------------------------------------------------------
@@ -259,38 +290,38 @@ def test_invalid_draft_length(value: str) -> None:
 # --------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("service", "port"), [("embed", 8010), ("rerank", 8011), ("parse", 8012)])
+@pytest.mark.parametrize(("name", "port"), [("embed-8b", 8010), ("rerank-8b", 8011)])
 def test_command_publishes_on_loopback_and_passes_the_token_by_name(
-    docker: FakeDocker, service: str, port: int, monkeypatch: pytest.MonkeyPatch
+    docker: FakeDocker, name: str, port: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HF_TOKEN", "hf_secret_value")
-    command = make_launcher(docker).command(resolve(CONFIG, service, env=os.environ))
+    command = make_launcher(docker).command(server(name, env=os.environ))
     assert flag(command, "-p") == f"127.0.0.1:{port}:8000"
     assert "HF_TOKEN" in command and "hf_secret_value" not in " ".join(command)
-    assert flag(command, "--name") == f"aie-local-llm-nemotron-{service}"
+    assert flag(command, "--name") == f"aie-local-llm-{name}"
     assert flag(command, "--user") == f"{os.getuid()}:{os.getgid()}"
     assert f"{docker.home}/.cache/aux:/tmp/.cache" in command and "--rm" in command
     assert flag(command, "--revision") == flag(command, "--tokenizer-revision")
 
 
-def test_other_profile_gets_its_own_container_name(docker: FakeDocker) -> None:
-    command = make_launcher(docker).command(resolve(CONFIG, "embed", "fast"))
-    assert flag(command, "--name") == "aie-local-llm-nemotron-embed-fast"
-    assert f"{PROFILE_LABEL}=fast" in command
+def test_command_labels_the_container_with_its_plan(docker: FakeDocker) -> None:
+    command = make_launcher(docker).command(server("embed-1b-nvfp4"))
+    for label in (f"{NAME_LABEL}=embed-1b-nvfp4", f"{ROLE_LABEL}=embed", f"{GPU_LABEL}=6"):
+        assert label in command
+    assert f"{HOST_LABEL}=4.5" in command and f"{PORT_LABEL}=8015" in command
     sizes = command[command.index("--cudagraph-capture-sizes") + 1 :]
     assert sizes[:6] == ["1", "2", "4", "8", "16", "24"] and sizes[-1] == "32768"
 
 
-@pytest.mark.parametrize("service", ["embed", "rerank"])
-def test_text_only_turns_off_images(docker: FakeDocker, service: str) -> None:
-    server = resolve(CONFIG, service, "reference", text_only=True)
-    command = make_launcher(docker).command(server)
+@pytest.mark.parametrize("name", ["embed-8b", "rerank-8b"])
+def test_text_only_turns_off_images(docker: FakeDocker, name: str) -> None:
+    command = make_launcher(docker).command(server(name, options=Options(text_only=True)))
     assert flag(command, "--limit-mm-per-prompt") == '{"image":0}'
     assert command.count("--limit-mm-per-prompt") == 1 and "--compilation-config" not in command
 
 
 def test_parser_command_has_the_draft_and_code_revision(docker: FakeDocker) -> None:
-    command = make_launcher(docker).command(resolve(CONFIG, "parse"))
+    command = make_launcher(docker).command(server("parse"))
     assert flag(command, "--code-revision") == PARSE_REVISION
     assert json.loads(flag(command, "--speculative-config")) == {
         "method": "dflash",
@@ -298,8 +329,57 @@ def test_parser_command_has_the_draft_and_code_revision(docker: FakeDocker) -> N
         f"{PARSE_REVISION}/dflash2",
         "num_speculative_tokens": 16,
     }
-    off = resolve(CONFIG, "parse", env={"NEMOTRON_PARSE_DRAFT_TOKENS": "0"})
+    off = server("parse", env={"NEMOTRON_PARSE_DRAFT_TOKENS": "0"})
     assert "--speculative-config" not in make_launcher(docker).command(off)
+
+
+def test_lmcache_command(docker: FakeDocker) -> None:
+    lmcache = wrapper("qwen2.5-3b-lmcache", "VLLM_", MAX_MODEL_LEN="2048")
+    command = make_launcher(docker).command(lmcache)
+    assert flag(command, "-p") == "127.0.0.1:8001:8000" and flag(command, "--entrypoint") == "vllm"
+    image = command.index(lmcache.image)
+    assert command[image + 1 : image + 3] == ["serve", "Qwen/Qwen2.5-3B-Instruct"]
+    assert json.loads(flag(command, "--kv-transfer-config"))["kv_role"] == "kv_both"
+    assert "LMCACHE_MAX_LOCAL_CPU_SIZE=20" in command
+    bigger = server("qwen2.5-3b-lmcache", env={"LMCACHE_MAX_LOCAL_CPU_SIZE": "40"})
+    assert "LMCACHE_MAX_LOCAL_CPU_SIZE=40" in make_launcher(docker).command(bigger)
+
+
+def test_a_model_variable_stays_with_its_kind_of_server() -> None:
+    # The LMCache script must not turn into a plain vLLM start.
+    with pytest.raises(ValueError, match="--memory GIB"):
+        wrapper("qwen2.5-3b-lmcache", "VLLM_", MODEL="Qwen/Qwen3.5-9B")
+
+
+def test_sglang_command(docker: FakeDocker) -> None:
+    command = make_launcher(docker).command(server("qwen2.5-3b-sglang"))
+    assert flag(command, "-p") == "127.0.0.1:30000:30000"
+    assert flag(command, "--model-path") == "Qwen/Qwen2.5-3B-Instruct"
+    assert flag(command, "--context-length") == "4096"
+    assert float(flag(command, "--mem-fraction-static")) == pytest.approx(49 / TOTAL, abs=1e-4)
+    assert "--gpu-memory-utilization" not in command
+
+
+def cache_gguf(home: Path) -> None:
+    snapshot = home / ".cache/huggingface/hub/models--ggml-org--Qwen3.8-27B-GGUF/snapshots/abc"
+    snapshot.mkdir(parents=True)
+    (snapshot / "Qwen3.8-27B-Q8_0.gguf").touch()
+
+
+def test_llamacpp_command_reads_the_cached_file(docker: FakeDocker) -> None:
+    cache_gguf(docker.home)
+    command = make_launcher(docker).command(server("qwen3.8-27b-gguf"))
+    assert flag(command, "-p") == "127.0.0.1:8002:8080"
+    assert f"{docker.home}/.cache/huggingface:/hf:ro" in command and "HF_TOKEN" not in command
+    assert flag(command, "--model").startswith("/hf/hub/models--ggml-org--")
+    assert flag(command, "--alias") == "ggml-org/Qwen3.8-27B-GGUF:Qwen3.8-27B-Q8_0"
+    assert flag(command, "--ctx-size") == "8192" and flag(command, "--flash-attn") == "on"
+
+
+def test_llamacpp_file_that_is_not_downloaded_is_reported(docker: FakeDocker) -> None:
+    with pytest.raises(LauncherError, match="hf download ggml-org/Qwen3.8-27B-GGUF"):
+        make_launcher(docker).up([server("qwen3.8-27b-gguf")])
+    assert not docker.server_calls()
 
 
 # --------------------------------------------------------------------------------------------
@@ -308,35 +388,38 @@ def test_parser_command_has_the_draft_and_code_revision(docker: FakeDocker) -> N
 
 
 def test_up_pulls_only_a_missing_image(docker: FakeDocker) -> None:
-    make_launcher(docker).up(resolve(CONFIG, "embed"))
+    make_launcher(docker).up([server("embed-8b")])
     assert not any(c[0] == "pull" for c in docker.calls)
     docker.images_present = False
-    make_launcher(docker).up(resolve(CONFIG, "embed", "fast"))
+    make_launcher(docker).up([server("embed-1b")])
     assert any(c[0] == "pull" for c in docker.calls)
 
 
 def test_rerank_template_is_kept_per_model_and_revision(docker: FakeDocker) -> None:
     launcher = make_launcher(docker)
-    server = resolve(CONFIG, "rerank")
-    launcher.up(server)
+    rerank = server("rerank-8b")
+    launcher.up([rerank])
     name = flag(docker.server_calls()[0], "--chat-template")
-    assert name == f"/templates/{launcher.template_name(server)}" and str(server.revision) in name
+    assert name == f"/templates/{launcher.template_name(rerank)}" and str(rerank.revision) in name
 
     def generated() -> int:
         return sum("--entrypoint" in c for c in docker.calls)
 
     launcher.down()
-    launcher.up(server)
+    launcher.up([rerank])
     assert generated() == 1  # cached
+    other = wrapper(
+        "rerank-8b", "NEMOTRON_RERANK_", MODEL="org/other", GPU_MEMORY_UTILIZATION="0.1"
+    )
     launcher.down()
-    launcher.up(resolve(CONFIG, "rerank", env={"NEMOTRON_RERANK_MODEL": "org/other"}))
+    launcher.up([other])
     launcher.down()
-    launcher.up(resolve(CONFIG, "rerank", env={"NEMOTRON_RERANK_MODEL": "org/other"}))
+    launcher.up([other])
     assert generated() == 3  # without a revision, every start
 
 
 def test_missing_draft_is_downloaded_before_the_server_starts(docker: FakeDocker) -> None:
-    make_launcher(docker).up(resolve(CONFIG, "parse"))
+    make_launcher(docker).up([server("parse")])
     kinds = [c[0] for c in docker.calls if c[0] == "run"]
     assert len(kinds) == 2 and docker.calls.index(docker.server_calls()[0]) > 0
     download = next(c for c in docker.calls if "--entrypoint" in c)
@@ -345,63 +428,61 @@ def test_missing_draft_is_downloaded_before_the_server_starts(docker: FakeDocker
 
 def test_cached_draft_is_not_downloaded(docker: FakeDocker) -> None:
     cache_draft(docker.home, str(PARSE_REVISION))
-    make_launcher(docker).up(resolve(CONFIG, "parse"))
+    make_launcher(docker).up([server("parse")])
     assert not any("--entrypoint" in c for c in docker.calls)
 
 
 def test_model_without_a_draft_is_reported(docker: FakeDocker) -> None:
     docker.has_draft = False
     with pytest.raises(LauncherError, match="DRAFT_TOKENS=0"):
-        make_launcher(docker).up(resolve(CONFIG, "parse"))
+        make_launcher(docker).up([server("parse")])
     assert not docker.server_calls()
 
 
 def test_up_refuses_a_taken_name_or_port(docker: FakeDocker) -> None:
-    server = resolve(CONFIG, "embed")
+    embed = server("embed-8b")
     with pytest.raises(LauncherError, match="port 8010 is in use"):
-        make_launcher(docker, in_use=lambda port: True).up(server)
-    make_launcher(docker).up(server)
+        make_launcher(docker, in_use=lambda port: True).up([embed])
+    make_launcher(docker).up([embed])
     with pytest.raises(LauncherError, match="already exists"):
-        make_launcher(docker).up(server)
+        make_launcher(docker).up([embed])
+    with pytest.raises(LauncherError, match="on its own port"):
+        make_launcher(docker).up([server("parse"), server("parse")])
 
 
 def test_up_stops_a_container_published_beyond_loopback(docker: FakeDocker) -> None:
     docker.publish = "0.0.0.0"
     with pytest.raises(LauncherError, match="beyond loopback"):
-        make_launcher(docker).up(resolve(CONFIG, "embed"))
+        make_launcher(docker).up([server("embed-8b")])
     assert not docker.containers
 
 
-def test_wait_reports_the_log_of_a_server_that_exits(docker: FakeDocker) -> None:
-    def not_ready(*_: Any) -> float:
-        raise TimeoutError
+def not_ready(*_: Any) -> float:
+    raise TimeoutError
 
+
+def test_wait_reports_the_log_of_a_server_that_exits(docker: FakeDocker) -> None:
     launcher = make_launcher(docker, ready=not_ready)
-    launcher.up(resolve(CONFIG, "embed"))
+    launcher.up([server("embed-8b")], wait=False)
     docker.exit_on_logs, docker.log = True, "ValueError: not enough memory\n"
     with pytest.raises(LauncherError, match="not enough memory"):
-        launcher.wait("aie-local-llm-nemotron-embed", 8010)
+        launcher.wait(EMBED, 8010)
 
 
 def test_wait_times_out_and_leaves_the_server(docker: FakeDocker) -> None:
-    def not_ready(*_: Any) -> float:
-        raise TimeoutError
-
     launcher = make_launcher(docker, ready=not_ready)
-    launcher.up(resolve(CONFIG, "embed"))
+    launcher.up([server("embed-8b")], wait=False)
     with pytest.raises(LauncherError, match="still starting"):
-        launcher.wait("aie-local-llm-nemotron-embed", 8010, timeout_s=0)
+        launcher.wait(EMBED, 8010, timeout_s=0)
     assert docker.containers
 
 
 def test_down_stops_only_labelled_containers(docker: FakeDocker) -> None:
     launcher = make_launcher(docker)
-    launcher.up(resolve(CONFIG, "embed"))
-    launcher.up(resolve(CONFIG, "embed", "fast", port=8110))
-    launcher.up(resolve(CONFIG, "rerank"))
-    docker.containers["someone-elses"] = {"port": "1"}
-    assert launcher.down("embed", "fast") == ["aie-local-llm-nemotron-embed-fast"]
-    assert launcher.down() == ["aie-local-llm-nemotron-embed", "aie-local-llm-nemotron-rerank"]
+    launcher.up([server("embed-8b"), server("embed-1b"), server("rerank-8b")])
+    docker.containers["someone-elses"] = {}
+    assert launcher.down(["embed-1b"]) == ["aie-local-llm-embed-1b"]
+    assert launcher.down() == [EMBED, "aie-local-llm-rerank-8b"]
     assert list(docker.containers) == ["someone-elses"]
 
 
@@ -409,72 +490,169 @@ def test_status_shows_model_address_and_memory(
     docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     launcher = make_launcher(docker)
-    assert "No auxiliary" in launcher.status()[0]
-    launcher.up(resolve(CONFIG, "embed"))
+    assert "No model containers" in launcher.status()[0]
+    launcher.up([server("embed-8b")])
     monkeypatch.setattr("app.aux_models.launcher.gpu_memory_mib", lambda name: 1234)
-    monkeypatch.setattr(Launcher, "_healthy", lambda self, address: True)
     row = launcher.status()[1]
     for part in ("Embed-8B-BF16", "127.0.0.1:8010", "ready", "1234 MiB"):
         assert part in row
 
 
 # --------------------------------------------------------------------------------------------
-# A service that runs alone
+# What fits
+# --------------------------------------------------------------------------------------------
+
+
+def short_of(docker: FakeDocker, available: float, **kwargs: Any) -> Launcher:
+    return make_launcher(docker, memory=lambda: HostMemory(available, TOTAL), **kwargs)
+
+
+def test_a_model_that_does_not_fit_is_not_started(docker: FakeDocker) -> None:
+    make_launcher(docker).up([server("embed-8b")])
+    started = len(docker.server_calls())
+    with pytest.raises(LauncherError) as refused:
+        short_of(docker, 40, usage=lambda name: (20.0, 4.0)).up([server("gemma-4-26b")])
+    message = str(refused.value)
+    assert "gemma-4-26b needs 38.0 GiB (30 GPU + 8 host): does not fit" in message
+    assert "down embed-8b" in message and "--force" in message
+    assert len(docker.server_calls()) == started
+    assert not make_launcher(docker).queue.tickets()
+
+
+def test_force_starts_it_anyway(docker: FakeDocker) -> None:
+    short_of(docker, 10).up([server("gemma-4-26b")], force=True)
+    assert list(docker.containers) == ["aie-local-llm-gemma-4-26b"]
+
+
+def test_several_models_are_checked_together_before_any_starts(docker: FakeDocker) -> None:
+    # 40 and 38 GiB each fit into 80 less the reserve; together they do not.
+    with pytest.raises(LauncherError, match="need 78.0 GiB"):
+        short_of(docker, 80).up([server("qwen3.5-9b"), server("gemma-4-26b")])
+    assert not docker.server_calls()
+
+
+def test_growth_still_due_counts_against_a_new_model(docker: FakeDocker) -> None:
+    make_launcher(docker).up([server("qwen3.5-9b")])
+    # It holds 10 of its 40 GiB, so 30 of the 60 available are spoken for.
+    launcher = short_of(docker, 60, usage=lambda name: (8.0, 2.0))
+    with pytest.raises(LauncherError, match="short by 16.0 GiB"):
+        launcher.up([server("gemma-4-26b")])
+    full = short_of(docker, 60, usage=lambda name: (35.0, 5.0))
+    full.up([server("gemma-4-26b")])
+
+
+def test_check_lists_what_holds_memory_and_gives_the_verdict(docker: FakeDocker) -> None:
+    launcher = short_of(docker, 45, usage=lambda name: (30.0, 5.0))
+    make_launcher(docker).up([server("qwen3.5-9b")])
+    launcher.queue.directory.mkdir(parents=True, exist_ok=True)
+    launcher.queue.join("parse", 4.9, 4)
+    report = "\n".join(launcher.check([server("gemma-4-26b")]))
+    assert re.search(r"qwen3.5-9b\s+running\s+40.0\s+35.0\s+5.0", report)
+    assert re.search(r"parse\s+queued\s+8.9\s+0.0\s+-", report)
+    assert re.search(r"= free for a new model\s+23.1", report)
+    assert "short by 14.9 GiB" in report and "down qwen3.5-9b" in report
+
+
+# --------------------------------------------------------------------------------------------
+# One launch at a time
+# --------------------------------------------------------------------------------------------
+
+
+def test_a_launch_waits_while_another_model_loads(docker: FakeDocker) -> None:
+    make_launcher(docker).up([server("embed-8b")], wait=False)
+    waits: list[float] = []
+    lines: list[str] = []
+    launcher = make_launcher(
+        docker,
+        alive=lambda port: port != 8010 or len(waits) >= 2,
+        sleep=waits.append,
+        echo=lines.append,
+    )
+    launcher.up([server("parse")])
+    assert len(waits) == 2
+    assert "parse: waiting for embed-8b (loading); position 1" in lines
+    assert not launcher.queue.tickets()
+
+
+def test_a_launch_waits_behind_the_queue_and_gives_up(docker: FakeDocker) -> None:
+    launcher = make_launcher(docker, clock=iter(range(0, 10_000, 100)).__next__)
+    launcher.queue.directory.mkdir(parents=True, exist_ok=True)
+    launcher.queue.join("embed-8b", 25, 4.5)
+    with pytest.raises(LauncherError, match="embed-8b is still queued"):
+        launcher.up([server("parse")], queue_timeout_s=150)
+    assert [t.name for t in launcher.queue.tickets()] == ["embed-8b"]
+    assert not docker.server_calls()
+
+
+def test_the_same_model_is_not_queued_twice(docker: FakeDocker) -> None:
+    launcher = make_launcher(docker)
+    launcher.queue.directory.mkdir(parents=True, exist_ok=True)
+    launcher.queue.join("parse", 4.9, 4)
+    with pytest.raises(LauncherError, match="already queued: parse"):
+        launcher.up([server("parse")])
+
+
+def test_the_check_is_repeated_at_the_head_of_the_queue(docker: FakeDocker) -> None:
+    # Memory is read to size the server, then on joining, then at the head of the queue.
+    readings = iter([HostMemory(115.0, TOTAL)] * 2 + [HostMemory(20.0, TOTAL)] * 2)
+    launcher = make_launcher(docker, memory=lambda: next(readings))
+    with pytest.raises(LauncherError, match="does not fit"):
+        launcher.up([server("gemma-4-26b")])
+    assert not docker.server_calls() and not launcher.queue.tickets()
+
+
+def test_up_leaves_the_queue_after_a_failure(docker: FakeDocker) -> None:
+    docker.has_draft = False
+    launcher = make_launcher(docker)
+    with pytest.raises(LauncherError, match="DRAFT_TOKENS=0"):
+        launcher.up([server("parse"), server("embed-8b")])
+    assert not launcher.queue.tickets()
+
+
+# --------------------------------------------------------------------------------------------
+# A model with its own files
 # --------------------------------------------------------------------------------------------
 
 
 def chat_server(sha_of: bytes = b"vocabulary") -> Server:
-    """The chat service, with its vocabulary file swapped for a small stand-in."""
+    """gpt-oss, with its vocabulary file swapped for a small stand-in."""
     wanted = CacheFile(
         path="tiktoken/vocab",
         url="https://example.invalid/vocab",
         sha256=hashlib.sha256(sha_of).hexdigest(),
     )
-    return dataclasses.replace(resolve(CONFIG, "chat"), files=(wanted,))
+    return dataclasses.replace(server("gpt-oss-120b"), files=(wanted,))
 
 
-def test_chat_command_has_the_profile_settings(docker: FakeDocker) -> None:
-    command = make_launcher(docker).command(resolve(CONFIG, "chat"))
-    assert flag(command, "--name") == "aie-local-llm-vllm"
-    assert flag(command, "-p") == "127.0.0.1:8000:8000"
-    assert flag(command, "--gpu-memory-utilization") == "0.7"
+def test_chat_command_has_the_entry_settings(docker: FakeDocker) -> None:
+    command = make_launcher(docker).command(server("gpt-oss-120b"))
+    assert flag(command, "--name") == "aie-local-llm-gpt-oss-120b"
+    assert flag(command, "-p") == "127.0.0.1:8003:8000"
+    assert float(flag(command, "--gpu-memory-utilization")) == pytest.approx(75 / TOTAL, abs=1e-4)
     assert flag(command, "--max-model-len") == "32768"
     assert flag(command, "--reasoning-parser") == "openai_gptoss"
     assert "TIKTOKEN_ENCODINGS_BASE=/tmp/.cache/tiktoken" in command
-    assert flag(command, "--revision") == CONFIG.services["chat"].profiles["gpt-oss-120b"].revision
+    assert flag(command, "--revision") == CATALOGUE.models["gpt-oss-120b"].revision
     assert "HF_HUB_OFFLINE=1" in command
 
 
-def test_the_lighter_chat_profile_runs_alone_under_its_own_name(docker: FakeDocker) -> None:
-    server = resolve(CONFIG, "chat", "gemma-4-26b")
-    command = make_launcher(docker).command(server)
-    assert server.exclusive
-    assert flag(command, "--name") == "aie-local-llm-vllm-gemma-4-26b"
-    assert flag(command, "-p") == "127.0.0.1:8000:8000"
-    assert flag(command, "--reasoning-parser") == "gemma4"
-    assert flag(command, "--tool-call-parser") == "gemma4"
-    assert flag(command, "--gpu-memory-utilization") == "0.7"
-    # Nothing of the default profile carries over.
-    assert not any(part.startswith(("TIKTOKEN", "HF_HUB_OFFLINE")) for part in command)
-
-
-def test_the_long_context_chat_profile_starts_with_thinking_off(docker: FakeDocker) -> None:
-    server = resolve(CONFIG, "chat", "qwen3.8-27b")
-    command = make_launcher(docker).command(server)
-    assert server.exclusive
-    assert flag(command, "--name") == "aie-local-llm-vllm-qwen3.8-27b"
-    assert flag(command, "-p") == "127.0.0.1:8000:8000"
-    assert flag(command, "--reasoning-parser") == "qwen3"
-    assert flag(command, "--default-chat-template-kwargs") == '{"enable_thinking":false}'
-    assert flag(command, "--tool-call-parser") == "qwen3_coder"
-    assert "--language-model-only" in command
+@pytest.mark.parametrize(
+    ("name", "reasoning", "tools"),
+    [("gemma-4-26b", "gemma4", "gemma4"), ("qwen3.8-27b", "qwen3", "qwen3_coder")],
+)
+def test_other_chat_models_have_their_parsers(
+    docker: FakeDocker, name: str, reasoning: str, tools: str
+) -> None:
+    command = make_launcher(docker).command(server(name))
+    assert flag(command, "--reasoning-parser") == reasoning
+    assert flag(command, "--tool-call-parser") == tools
     assert not any(part.startswith(("TIKTOKEN", "HF_HUB_OFFLINE")) for part in command)
 
 
 def test_model_is_downloaded_without_the_skipped_paths_before_an_offline_start(
     docker: FakeDocker,
 ) -> None:
-    make_launcher(docker).up(chat_server())
+    make_launcher(docker).up([chat_server()])
     download = next(c for c in docker.calls if "original/*" in c)
     assert download[-4:] == [
         "openai/gpt-oss-120b",
@@ -489,51 +667,15 @@ def test_model_is_downloaded_without_the_skipped_paths_before_an_offline_start(
 def test_only_an_incomplete_model_is_downloaded(docker: FakeDocker, missing: str) -> None:
     revision = str(chat_server().revision)
     cache_model(docker.home, "openai--gpt-oss-120b", revision, missing=missing)
-    make_launcher(docker).up(chat_server())
+    make_launcher(docker).up([chat_server()])
     assert any("original/*" in c for c in docker.calls) == bool(missing)
 
 
 def test_a_download_that_leaves_the_model_incomplete_stops_the_start(docker: FakeDocker) -> None:
     docker.has_model = False
     with pytest.raises(LauncherError, match="incomplete"):
-        make_launcher(docker).up(chat_server())
+        make_launcher(docker).up([chat_server()])
     assert not docker.server_calls()
-
-
-def test_chat_overrides_use_their_own_prefix() -> None:
-    env = {"CHAT_GPU_MEMORY_UTILIZATION": "0.6", "NEMOTRON_CHAT_PORT": "9999"}
-    server = resolve(CONFIG, "chat", env=env)
-    assert server.gpu_memory_utilization == "0.6" and server.port == 8000
-    other = resolve(CONFIG, "chat", env={"CHAT_MODEL": "org/other"})
-    assert not other.env and not other.files and "--reasoning-parser" not in other.flags
-    named = resolve(CONFIG, "chat", "gpt-oss-120b", env={"CHAT_MODEL": "org/other"})
-    assert named.ignored == ("CHAT_MODEL",)
-
-
-def test_exclusive_service_refuses_and_names_what_to_stop(
-    docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("app.aux_models.launcher.gpu_memory_mib", lambda name: 17107)
-    make_launcher(docker).up(resolve(CONFIG, "embed"))
-    started = len(docker.server_calls())
-    launcher = make_launcher(docker, memory=lambda: (84.0, 121.7))
-    with pytest.raises(LauncherError) as refused:
-        launcher.up(chat_server())
-    message = str(refused.value)
-    assert "needs 85 GiB" in message and "84 GiB are available" in message
-    assert "aie-local-llm-nemotron-embed (17107 MiB)" in message and "stop.sh" in message
-    assert len(docker.server_calls()) == started
-
-
-def test_exclusive_service_with_nothing_of_ours_running(docker: FakeDocker) -> None:
-    launcher = make_launcher(docker, memory=lambda: (10.0, 121.7))
-    with pytest.raises(LauncherError, match="No container of this project"):
-        launcher.up(chat_server())
-
-
-def test_other_services_do_not_check_memory_or_go_offline(docker: FakeDocker) -> None:
-    make_launcher(docker, memory=lambda: (0.0, 121.7)).up(resolve(CONFIG, "embed"))
-    assert "HF_HUB_OFFLINE=1" not in docker.server_calls()[0]
 
 
 def test_cache_file_is_downloaded_once_and_checked(docker: FakeDocker) -> None:
@@ -544,21 +686,21 @@ def test_cache_file_is_downloaded_once_and_checked(docker: FakeDocker) -> None:
         return b"vocabulary"
 
     launcher = make_launcher(docker, download=download)
-    launcher.up(chat_server())
+    launcher.up([chat_server()])
     target = docker.home / ".cache/aux/tiktoken/vocab"
     assert target.read_bytes() == b"vocabulary"
     launcher.down()
-    launcher.up(chat_server())
+    launcher.up([chat_server()])
     assert len(fetched) == 1
     launcher.down()
     target.write_bytes(b"damaged")
-    launcher.up(chat_server())
+    launcher.up([chat_server()])
     assert len(fetched) == 2 and target.read_bytes() == b"vocabulary"
 
 
 def test_cache_file_with_the_wrong_checksum_stops_the_start(docker: FakeDocker) -> None:
     with pytest.raises(LauncherError, match="checksum"):
-        make_launcher(docker).up(chat_server(sha_of=b"something else"))
+        make_launcher(docker).up([chat_server(sha_of=b"something else")])
     assert not docker.server_calls()
     assert not (docker.home / ".cache/aux/tiktoken/vocab").exists()
 
@@ -569,24 +711,6 @@ def test_cache_file_stays_inside_the_cache(path: str) -> None:
         CacheFile(path=path, url="https://example.invalid/x", sha256="0" * 64)
 
 
-def test_up_all_leaves_out_the_service_that_runs_alone(
-    docker: FakeDocker, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert main(["up", "all", "--dry-run"], make_launcher(docker)) == 0
-    out = capsys.readouterr().out
-    assert out.count("docker run -d") == 3 and "gpt-oss" not in out
-    assert main(["up", "all", "--profile", "gpt-oss-120b"], make_launcher(docker)) == 1
-    assert main(["up", "chat", "--dry-run"], make_launcher(docker)) == 0
-    assert "openai/gpt-oss-120b" in capsys.readouterr().out
-
-
-def test_down_stops_the_chat_server_by_name(docker: FakeDocker) -> None:
-    launcher = make_launcher(docker)
-    launcher.up(chat_server())
-    assert main(["down", "chat"], launcher) == 0
-    assert not docker.containers
-
-
 # --------------------------------------------------------------------------------------------
 # Command line, wrappers and the stop script
 # --------------------------------------------------------------------------------------------
@@ -594,70 +718,48 @@ def test_down_stops_the_chat_server_by_name(docker: FakeDocker) -> None:
 
 @pytest.fixture(autouse=True)
 def no_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    prefixes = ("NEMOTRON_", "CHAT_", "VLLM_", "SGLANG_", "LLAMACPP_", "LMCACHE_")
     for name in list(os.environ):
-        if name.startswith(("NEMOTRON_", "CHAT_")):
+        if name.startswith(prefixes):
             monkeypatch.delenv(name)
 
 
-def test_cli_dry_run_runs_nothing(docker: FakeDocker, capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["up", "all", "--profile", "fast", "--dry-run"], make_launcher(docker)) == 0
-    out = capsys.readouterr().out
-    assert not docker.calls
-    assert "parse has no profile 'fast'" in out and out.count("docker run -d") == 3
-
-
-@pytest.mark.parametrize(("key", "value"), MODEL_VARIABLES)
-def test_cli_names_each_ignored_variable(
-    docker: FakeDocker,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    key: str,
-    value: str,
+def test_cli_dry_run_starts_nothing_and_shows_the_verdict(
+    docker: FakeDocker, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv(f"NEMOTRON_EMBED_{key}", value.format("Embed"))
-    argv = ["up", "embed", "--profile", "quality", "--dry-run"]
+    argv = ["up", "embed-8b", "parse", "--dry-run"]
     assert main(argv, make_launcher(docker)) == 0
     out, err = capsys.readouterr()
-    assert f"NEMOTRON_EMBED_{key} is ignored: --profile quality was given" in err
-    assert "Embed-8B-NVFP4 --served-model-name" in out
+    assert out.count("docker run -d") == 2 and "fits" not in out
+    assert "embed-8b parse need 38.4 GiB" in err and "fits." in err
+    assert not any(c[0] in ("run", "pull", "stop") for c in docker.calls)
+    assert not make_launcher(docker).queue.tickets()
 
 
-@pytest.mark.parametrize(
-    ("key", "value", "model", "revision"),
-    [
-        ("MODEL", "nvidia/Nemotron-3.5-Parse", "nvidia/Nemotron-3.5-Parse", PARSE_REVISION),
-        ("MODEL", "org/other", "org/other", None),
-        ("REVISION", "abc", "nvidia/Nemotron-3.5-Parse", "abc"),
-    ],
-)
-def test_cli_up_all_keeps_variables_of_a_service_without_the_profile(
-    docker: FakeDocker,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    key: str,
-    value: str,
-    model: str,
-    revision: str | None,
+def test_cli_wrapper_arguments_use_the_default_only_without_names(
+    docker: FakeDocker, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(f"NEMOTRON_PARSE_{key}", value)
-    monkeypatch.setenv("NEMOTRON_PARSE_DRAFT_TOKENS", "0")
-    argv = ["up", "all", "--profile", "fast", "--dry-run"]
-    assert main(argv, make_launcher(docker)) == 0
+    monkeypatch.setenv("VLLM_MODEL", "openai/gpt-oss-120b")
+    wrapper_args = ["up", "--default", "qwen3.5-9b", "--env-prefix", "VLLM_", "--dry-run"]
+    assert main(wrapper_args, make_launcher(docker)) == 0
+    assert "aie-local-llm-gpt-oss-120b" in capsys.readouterr().out
+    assert main([*wrapper_args, "gemma-4-26b"], make_launcher(docker)) == 0
     out, err = capsys.readouterr()
-    parse = next(line.split() for line in out.splitlines() if "nemotron-parse " in line)
-    assert flag(parse, "--served-model-name") == model and "ignored" not in err
-    if revision:
-        assert flag(parse, "--revision") == revision
-    else:
-        assert "--revision" not in parse
+    assert "aie-local-llm-gemma-4-26b" in out and "VLLM_MODEL is ignored" in err
 
 
-def test_cli_up_wait_status_down(docker: FakeDocker, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_up_check_wait_status_down(
+    docker: FakeDocker, capsys: pytest.CaptureFixture[str]
+) -> None:
     lines: list[str] = []
     launcher = make_launcher(docker, echo=lines.append)
-    assert main(["up", "all"], launcher) == 0
+    assert main(["up", "embed-8b", "rerank-8b", "parse"], launcher) == 0
     assert len(docker.containers) == 3 and sum("is ready" in line for line in lines) == 3
-    assert main(["wait", "embed"], launcher) == 0
+    assert main(["check"], launcher) == 0
+    assert "rerank-8b" in capsys.readouterr().out
+    assert main(["wait", "embed-8b"], launcher) == 0
+    assert main(["down", "parse"], launcher) == 0
+    assert len(docker.containers) == 2
     assert main(["down", "all"], launcher) == 0
     assert not docker.containers
     assert main(["down", "all"], launcher) == 0
@@ -668,10 +770,11 @@ def test_cli_up_wait_status_down(docker: FakeDocker, capsys: pytest.CaptureFixtu
 @pytest.mark.parametrize(
     "argv",
     [
-        ["up", "embed", "--profile", "nope"],
-        ["up", "all", "--profile", "nope"],
-        ["up", "all", "--port", "9000"],
+        ["up"],
+        ["up", "nope"],
+        ["up", "embed-8b", "parse", "--port", "8100"],
         ["up", "parse", "--text-only"],
+        ["check", "nope"],
     ],
 )
 def test_cli_reports_mistakes(docker: FakeDocker, argv: list[str]) -> None:
@@ -679,9 +782,10 @@ def test_cli_reports_mistakes(docker: FakeDocker, argv: list[str]) -> None:
     assert not docker.calls
 
 
-def test_cli_lists_profiles(docker: FakeDocker, capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["profiles"], make_launcher(docker)) == 0
-    assert "fast-bf16" in capsys.readouterr().out
+def test_cli_lists_the_models(docker: FakeDocker, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["list"], make_launcher(docker)) == 0
+    out = capsys.readouterr().out
+    assert all(name in out for name in CATALOGUE.models)
 
 
 def fake_program(tmp_path: Path, name: str, script: str) -> dict[str, str]:
@@ -692,34 +796,73 @@ def fake_program(tmp_path: Path, name: str, script: str) -> dict[str, str]:
     return {"PATH": f"{program.parent}:{os.environ['PATH']}", "HOME": str(tmp_path)}
 
 
-@pytest.mark.parametrize("service", ["embed", "rerank", "parse"])
-def test_run_sh_calls_the_launcher(tmp_path: Path, service: str) -> None:
-    env = fake_program(tmp_path, "uv", 'echo "$PWD" "$@"\n')
+def run_wrapper(tmp_path: Path, script: str, env: dict[str, str], *args: str) -> list[str]:
+    """What the script runs: the ``uv`` arguments and the variables it sets."""
+    # A copy, so that no .env beside the repository is loaded.
+    copy = tmp_path / "repo/docker" / script / "run.sh"
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_text((REPO / "docker" / script / "run.sh").read_text())
+    fake = 'echo "$PWD"; echo "$@"; env | grep -E "^(VLLM|SGLANG|LLAMACPP)_" || true\n'
+    base = fake_program(tmp_path, "uv", fake)
     out = subprocess.run(
-        ["bash", str(REPO / f"docker/nemotron-{service}/run.sh"), "--profile", "x"],
+        ["bash", str(copy), *args],
         capture_output=True,
         text=True,
-        env=env,
+        env=base | env,
         cwd=tmp_path,
         check=True,
-    ).stdout.split()
-    assert out == [
-        str(REPO),
-        "run",
-        "python",
-        "-m",
-        "app.aux_models",
-        "up",
-        service,
-        "--profile",
-        "x",
-    ]
+    ).stdout.splitlines()
+    assert out[0] == str(tmp_path / "repo")
+    return out[1:]
 
 
-def test_stop_script_also_stops_labelled_containers(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("script", "default", "prefix"),
+    [
+        ("nemotron-embed", "embed-8b", "NEMOTRON_EMBED_"),
+        ("nemotron-rerank", "rerank-8b", "NEMOTRON_RERANK_"),
+        ("nemotron-parse", "parse", "NEMOTRON_PARSE_"),
+        ("vllm", "qwen3.5-9b", "VLLM_"),
+        ("vllm-lmcache", "qwen2.5-3b-lmcache", "VLLM_"),
+        ("sglang", "qwen2.5-3b-sglang", "SGLANG_"),
+        ("llamacpp", "qwen3.8-27b-gguf", "LLAMACPP_"),
+    ],
+)
+def test_run_sh_calls_the_launcher(tmp_path: Path, script: str, default: str, prefix: str) -> None:
+    out = run_wrapper(tmp_path, script, {}, "--no-wait")
+    command = f"run python -m app.aux_models up --default {default} --env-prefix {prefix} --no-wait"
+    assert out[0] == command
+    assert CATALOGUE.models[default].launchable
+
+
+@pytest.mark.parametrize(
+    ("script", "given", "expected"),
+    [
+        ("vllm", {"VLLM_MTP_TOKENS": "3"}, 'VLLM_EXTRA_ARGS= --speculative-config {"method":'),
+        ("vllm-lmcache", {"VLLM_LMCACHE_IMAGE": "x:1"}, "VLLM_IMAGE=x:1"),
+        ("sglang", {"SGLANG_CONTEXT_LENGTH": "128"}, "SGLANG_MAX_MODEL_LEN=128"),
+        ("sglang", {"SGLANG_MEM_FRACTION_STATIC": "0.2"}, "SGLANG_GPU_MEMORY_UTILIZATION=0.2"),
+        ("llamacpp", {"LLAMACPP_HF_FILE": "f.gguf"}, "LLAMACPP_GGUF=f.gguf"),
+        ("llamacpp", {"LLAMACPP_PARALLEL": "4"}, "LLAMACPP_EXTRA_ARGS=--parallel 4"),
+    ],
+)
+def test_run_sh_translates_its_own_variables(
+    tmp_path: Path, script: str, given: dict[str, str], expected: str
+) -> None:
+    out = run_wrapper(tmp_path, script, given)
+    assert any(line.startswith(expected) for line in out), out
+
+
+def test_run_sh_reads_the_env_file(tmp_path: Path) -> None:
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo/.env").write_text("VLLM_PORT=8111\n")
+    assert "VLLM_PORT=8111" in run_wrapper(tmp_path, "vllm", {})
+
+
+def test_stop_script_stops_the_project_containers(tmp_path: Path) -> None:
     log = tmp_path / "stopped"
     script = (
-        'if [[ "$*" == *label=aie-local-llm.aux* ]]; then echo aux-fast; fi\n'
+        'if [[ "$*" == *"name=^aie-local-llm-"* ]]; then echo aie-local-llm-parse; fi\n'
         f'if [ "$1" = stop ]; then echo "$2" >> {log}; fi\n'
     )
     subprocess.run(
@@ -728,4 +871,4 @@ def test_stop_script_also_stops_labelled_containers(tmp_path: Path) -> None:
         check=True,
         capture_output=True,
     )
-    assert log.read_text().split() == ["aux-fast"]
+    assert log.read_text().split() == ["aie-local-llm-parse"]

@@ -1,6 +1,6 @@
 # aie-local-llm
 
-Serve open-weight models locally on an NVIDIA DGX Spark (aarch64, unified GPU/CPU memory) and expose them through a single OpenAI-compatible endpoint. Inference engines (vLLM, SGLang, LMCache-accelerated vLLM) each run in their own container. The FastAPI gateway in `app/` is only an HTTP client to the active engine. Other models (embedding, reranking, document-parsing) can be hosted the same way, each in its own container with its own port, and called directly by whatever client needs them — this repo only hosts them, it doesn't orchestrate retrieval or any other pipeline across them.
+Serve open-weight models locally on an NVIDIA DGX Spark (aarch64, unified GPU/CPU memory) and expose them through a single OpenAI-compatible endpoint. Inference engines (vLLM, SGLang, LMCache-accelerated vLLM) each run in their own container. The FastAPI gateway in `app/` is only an HTTP client to the running engines. Other models (embedding, reranking, document-parsing) can be hosted the same way, each in its own container with its own port, and called directly by whatever client needs them — this repo only hosts them, it doesn't orchestrate retrieval or any other pipeline across them.
 
 > **This file is public.** Keep it free of roadmap, customer, employer, and internal design details.
 
@@ -8,9 +8,9 @@ Serve open-weight models locally on an NVIDIA DGX Spark (aarch64, unified GPU/CP
 
 - Python 3.13, with dependencies and environments managed by **uv** (`uv.lock` is committed)
 - FastAPI gateway (`app/`), Streamlit test UI (`ui/`)
-- Engines in Docker: `docker/<engine>/run.sh` scripts and `docker/docker-compose.yml` profiles
+- Engines in Docker: started by the launcher in `app/aux_models/`; `docker/<engine>/run.sh` scripts wrap it
 - Pydantic models for configuration and for the API's request and response shapes
-- Configuration in YAML under `config/` (`engines.yaml`). Never hard-code a model, engine URL, or port in code.
+- Configuration in YAML under `config/` (`models.yaml`). Never hard-code a model, engine URL, or port in code.
 
 ## Commands
 
@@ -22,8 +22,9 @@ uv run ruff check . && uv run ruff format --check .   # lint and format check
 uv run mypy .                                         # static types (strict; see [tool.mypy])
 uv run uvicorn app.main:app --port <port>             # gateway (binds 127.0.0.1 by default)
 uv run streamlit run ui/app.py --server.address 127.0.0.1 --server.port 8502
+uv run python -m app.aux_models up NAME   # start a model if it fits (list, check, status, down)
 bash docker/vllm/run.sh                   # or docker/sglang/run.sh, docker/vllm-lmcache/run.sh
-bash docker/stop.sh                       # stop the running engine
+bash docker/stop.sh                       # stop every running model
 ```
 
 Contract (API) tests live apart from unit tests and are run separately. Tests must not need a GPU, a running engine, or network access; fake the engine client.

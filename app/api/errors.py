@@ -18,7 +18,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(EngineError)
     async def _engine_error(request: Request, exc: EngineError) -> JSONResponse:
         logger.error("Engine error on %s: %s", request.url.path, exc)
-        return JSONResponse(status_code=502, content={"detail": exc.safe_message})
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.safe_message})
 
     @app.exception_handler(HTTPException)
     async def _http_exception(request: Request, exc: HTTPException) -> JSONResponse:

@@ -34,9 +34,9 @@ def chat_completions(
     messages = [ChatMessage(role=m.role, content=m.content) for m in request.messages]
 
     if request.stream:
+        events = chat_service.stream(request.model, messages, **_gen_params(request))
         return StreamingResponse(
-            _stream_response(chat_service, request, messages),
-            media_type="text/event-stream",
+            _stream_response(events, request.model), media_type="text/event-stream"
         )
 
     outcome = chat_service.complete(request.model, messages, **_gen_params(request))
@@ -61,19 +61,17 @@ def chat_completions(
     )
 
 
-def _stream_response(
-    chat_service: ChatService, request: ChatCompletionRequest, messages: list[ChatMessage]
-) -> Iterator[str]:
+def _stream_response(events: Iterator[TextDelta | StreamEnd], model: str) -> Iterator[str]:
     completion_id = new_completion_id()
     created = now_epoch()
 
-    for event in chat_service.stream(request.model, messages, **_gen_params(request)):
+    for event in events:
         if isinstance(event, TextDelta):
             chunk = {
                 "id": completion_id,
                 "object": "chat.completion.chunk",
                 "created": created,
-                "model": request.model,
+                "model": model,
                 "choices": [
                     {"index": 0, "delta": {"content": event.content}, "finish_reason": None}
                 ],

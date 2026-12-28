@@ -36,7 +36,7 @@ bash docker/nemotron-parse/run.sh
 ```
 
 This model is pinned to its own image tag (`v0.33.0`; the embedder and reranker use `v0.34.0`, the chat
-engines `v0.32.0` or their own); its settings are in `config/aux-models.yaml`. The script returns when the
+engines `v0.32.0` or their own); its settings are the `parse` entry in `config/models.yaml`. The script returns when the
 server answers. To check:
 
 ```bash
@@ -44,10 +44,10 @@ until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8012/health | grep
   sleep 3
 done
 echo "Parser is ready"
-docker ps --filter name=aie-local-llm-nemotron-parse --format '{{.Names}} {{.Ports}}'   # confirm 127.0.0.1, not 0.0.0.0
+docker ps --filter name=aie-local-llm-parse --format '{{.Names}} {{.Ports}}'   # confirm 127.0.0.1, not 0.0.0.0
 ```
 
-If it doesn't come up, check the logs: `docker logs aie-local-llm-nemotron-parse`.
+If it doesn't come up, check the logs: `docker logs aie-local-llm-parse`.
 
 The script also turns on speculative decoding with the small draft model that ships in the model's
 repository (`dflash2/`), which made parsing about 1.4 to 3.6 times faster here with the same text output.
@@ -56,11 +56,12 @@ repository (`dflash2/`), which made parsing about 1.4 to 3.6 times faster here w
 because vLLM loads the draft from a local folder.
 
 > **Memory note:** `--gpu-memory-utilization` is a fraction of this box's *entire* unified memory pool,
-> not of this model's own (small) size. The script's default (`0.04`) is deliberately much lower than
-> the chat-engine scripts' (`0.4`) or the embed/rerank scripts' (`0.3`): a "normal" value like `0.15`
-> reserves a KV-cache budget that inflates this model's measured usage to ~18 GB. With the defaults it
-> measured ~3.4 GB at rest and ~4.1 GB under load. The draft model needs a fraction above `0.03`. Check
-> the real number with `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv`.
+> not of this model's own (small) size. The catalogue gives the parser `gpu_gib: 4.9`, a fraction of 0.04
+> here, deliberately much lower than the chat models' (about 0.29 for Qwen3.5-9B) or the embedder's and
+> reranker's (about 0.2): a "normal" value like `0.15` reserves a KV-cache budget that inflates this model's
+> measured usage to ~18 GB. At 0.04 it measured ~3.4 GB at rest and ~4.1 GB under load. The draft model
+> needs a fraction above `0.03`. Check the real number with
+> `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv`.
 
 ## 2. Parse a page image
 
@@ -142,9 +143,9 @@ uvx --from 'huggingface_hub[cli]' hf cache rm model/nvidia/Nemotron-3.5-Parse --
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `docker logs` shows a CUDA OOM during model load | Another engine/model container is still running and holding memory | `docker ps` / `bash docker/stop.sh`, then retry |
-| `/health` never returns 200 | Model still downloading/loading | `docker logs -f aie-local-llm-nemotron-parse` and wait |
+| `/health` never returns 200 | Model still downloading/loading | `docker logs -f aie-local-llm-parse` and wait |
 | Measured GPU memory is far above the ~3-4 GB expected | `--gpu-memory-utilization` set too high for this box's unified memory pool (see the note in step 1) | Lower `NEMOTRON_PARSE_GPU_MEMORY_UTILIZATION` and relaunch |
-| Server fails to load with an architecture/trust error | Image predates this model, or `--trust-remote-code` was dropped from `NEMOTRON_PARSE_EXTRA_ARGS` overrides | Don't override away `--trust-remote-code`; pull a newer `vllm/vllm-openai` tag if needed |
+| Server fails to load with an architecture/trust error | Image predates this model, or `--trust-remote-code` was removed from the entry's flags | Keep `--trust-remote-code` in `config/models.yaml`; pull a newer `vllm/vllm-openai` tag if needed |
 | `docker logs` shows "sending unauthenticated requests to the HF Hub" | `HF_TOKEN` isn't set in `.env` | Set it in `.env` (see step 0), then `bash docker/stop.sh` and relaunch |
 | `finish_reason` is `"length"` | The output did not fit, or it is looping | Send `max_tokens: 8744` (step 2); if it is looping, try `repetition_penalty: 1.1` |
 | The container exits and logs `KV cache is needed, which is larger than the available KV cache memory` | Memory fraction too low for the draft model | Keep `NEMOTRON_PARSE_GPU_MEMORY_UTILIZATION` at `0.04` or more, or set `NEMOTRON_PARSE_DRAFT_TOKENS=0` |
