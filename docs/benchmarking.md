@@ -472,3 +472,19 @@ tokenize differently.
 
 Raw results: `bench/results/gemma-4-26b-*.json`.
 
+## Qwen3.8-27B, running alone (December 2026)
+
+The `qwen3.8-27b` profile of the `chat` service: memory fraction 0.7, context 32,768, thinking off unless
+noted.
+
+- Start: ready in 592 s including a 205 s download. GPU memory 83,400 to 83,900 MiB.
+- One request at a time: 11.9 output tokens/s. Three tool calls in one request and 3 of 3 JSON-schema requests
+  passed.
+- JSON output with 1, 8 and 24 requests in flight: every reply was valid with the expected verdict, with
+  thinking off and on. Repeating 12 items three times gave the same verdict each time. 184 replies had no
+  garbled output.
+- The thinking-switch check **failed**. Reasoning appeared only when turned on, as expected, but replies with
+  thinking off were longer on average (96 tokens against 66), because some wrote the working into the answer.
+  With thinking off 3 of 4 questions were right (one sum was answered "12" instead of 60); with it on, 4 of 4.
+
+Raw results: [`bench/results/qwen3.8-27b-checks.json`](../bench/results/qwen3.8-27b-checks.json).

@@ -227,14 +227,16 @@ Each has its own tutorial with a worked request/response:
 [parser](docs/tutorial-4-document-parsing-model.md). The embedder and reranker also come as smaller and
 4-bit checkpoints, compared in [Benchmarking](docs/benchmarking.md#smaller-and-quantized-checkpoints).
 
-The same launcher starts a chat model that runs alone: `openai/gpt-oss-120b`, or the lighter
-`nvidia/Gemma-4-26B-A4B-NVFP4`. Stop the other services first; `up all` leaves it out. See
+The same launcher starts a chat model that runs alone: `openai/gpt-oss-120b`, the lighter
+`nvidia/Gemma-4-26B-A4B-NVFP4`, or `nvidia/Qwen3.8-27B-NVFP4` for long prompts. Stop the other services
+first; `up all` leaves it out. See
 [Chat models that run alone](docs/large-chat-model.md).
 
 ```bash
 bash docker/stop.sh                          # stop the other services
 uv run python -m app.aux_models up chat      # gpt-oss-120b; first start downloads 65 GB
 uv run python -m app.aux_models up chat --profile gemma-4-26b   # or Gemma, about 19 GB
+uv run python -m app.aux_models up chat --profile qwen3.8-27b   # or Qwen3.8, about 22 GB
 uv run python -m app.aux_models down chat
 ```
 

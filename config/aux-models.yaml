@@ -166,3 +166,17 @@ services:
           --reasoning-parser: gemma4
           --tool-call-parser: gemma4
           --enable-auto-tool-choice: true
+      qwen3.8-27b:
+        description: Qwen3.8-27B with NVFP4 weights (about 20 GiB). Hybrid attention, up to 262,144 tokens of context.
+        model: nvidia/Qwen3.8-27B-NVFP4
+        revision: 482ca0f3832238542f8f5295dde86b5f22711d80
+        flags:
+          --dtype: bfloat16
+          --kv-cache-dtype: fp8
+          # Text only: the image and video parts are not loaded.
+          --language-model-only: true
+          # Thinking stays off unless a request turns it on.
+          --reasoning-parser: qwen3
+          --default-chat-template-kwargs: {enable_thinking: false}
+          --tool-call-parser: qwen3_coder
+          --enable-auto-tool-choice: true

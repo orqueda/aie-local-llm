@@ -458,6 +458,19 @@ def test_the_lighter_chat_profile_runs_alone_under_its_own_name(docker: FakeDock
     assert not any(part.startswith(("TIKTOKEN", "HF_HUB_OFFLINE")) for part in command)
 
 
+def test_the_long_context_chat_profile_starts_with_thinking_off(docker: FakeDocker) -> None:
+    server = resolve(CONFIG, "chat", "qwen3.8-27b")
+    command = make_launcher(docker).command(server)
+    assert server.exclusive
+    assert flag(command, "--name") == "aie-local-llm-vllm-qwen3.8-27b"
+    assert flag(command, "-p") == "127.0.0.1:8000:8000"
+    assert flag(command, "--reasoning-parser") == "qwen3"
+    assert flag(command, "--default-chat-template-kwargs") == '{"enable_thinking":false}'
+    assert flag(command, "--tool-call-parser") == "qwen3_coder"
+    assert "--language-model-only" in command
+    assert not any(part.startswith(("TIKTOKEN", "HF_HUB_OFFLINE")) for part in command)
+
+
 def test_model_is_downloaded_without_the_skipped_paths_before_an_offline_start(
     docker: FakeDocker,
 ) -> None:

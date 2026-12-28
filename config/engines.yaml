@@ -6,6 +6,7 @@ engines:
     model: Qwen/Qwen3.5-9B
     enabled: true
 
+  # Long context, runs alone: uv run python -m app.aux_models up chat --profile qwen3.8-27b
   - name: vllm
     base_url: http://127.0.0.1:8000/v1
     model: nvidia/Qwen3.8-27B-NVFP4

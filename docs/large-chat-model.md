@@ -1,12 +1,13 @@
 # Chat models that run alone
 
-The `chat` service in `config/aux-models.yaml` starts one of two models on its own: stop the other services,
-use it, then start them again. Both are mixture-of-experts models under Apache 2.0.
+The `chat` service in `config/aux-models.yaml` starts one of three models on its own: stop the other services,
+use it, then start them again. All three are under Apache 2.0.
 
 | Profile | Model | Weights | Use it for |
 |:--|:--|--:|:--|
 | `gpt-oss-120b` (default) | [`openai/gpt-oss-120b`](https://huggingface.co/openai/gpt-oss-120b), MXFP4 | about 61 GiB | the stronger model |
 | `gemma-4-26b` | [`nvidia/Gemma-4-26B-A4B-NVFP4`](https://huggingface.co/nvidia/Gemma-4-26B-A4B-NVFP4) | about 18 GiB | many requests at once (see below) |
+| `qwen3.8-27b` | [`nvidia/Qwen3.8-27B-NVFP4`](https://huggingface.co/nvidia/Qwen3.8-27B-NVFP4) | about 20 GiB | long prompts, up to 262,144 tokens |
 
 With 8 to 24 requests in flight Gemma produced 1.5 to 1.8 times as many output tokens per second as
 gpt-oss. For one request at a time it was no faster. Figures: [Benchmarking](benchmarking.md).
@@ -22,6 +23,7 @@ into `~/.cache/aie-local-llm` and checks it against its recorded checksum.
 
 The Gemma weights (about 19 GB) are downloaded by vLLM itself on the first start. If that takes longer than
 the launcher's 600 s wait, the server keeps starting; `--timeout` waits longer.
+The Qwen3.8 weights (about 22 GB) are downloaded the same way.
 
 ## Switch to it and back
 
@@ -32,10 +34,11 @@ bash docker/stop.sh
 # 2. Start one. Returns once the server answers on 127.0.0.1:8000.
 uv run python -m app.aux_models up chat                        # gpt-oss-120b, about 8 to 9 minutes
 uv run python -m app.aux_models up chat --profile gemma-4-26b  # Gemma, about 4 minutes
+uv run python -m app.aux_models up chat --profile qwen3.8-27b  # Qwen3.8, about 6 to 7 minutes
 
 # ... use it ...
 
-# 3. Stop it (either model).
+# 3. Stop it (whichever model).
 uv run python -m app.aux_models down chat
 
 # 4. Start the other services again, for example as in Tutorial 5.
@@ -95,6 +98,24 @@ turns it on:
 - `reasoning_effort` only switches thinking on: `low`, `medium` and `high` give about the same length.
 - As with gpt-oss, the reasoning is returned in `message.reasoning` and counts towards `max_tokens`.
 
+## What a client sends to Qwen3.8
+
+The same request shape, with `"model": "nvidia/Qwen3.8-27B-NVFP4"`. As with Gemma, thinking is **off** unless a
+request sends `{"chat_template_kwargs": {"enable_thinking": true}}`, and the reasoning is returned in
+`message.reasoning`. Tool calls work (`tools`, `tool_choice`). The server is text only.
+
+With thinking off, a sum answered in a single short reply can be wrong. Turn it on for questions that need
+working out.
+
+The context is 32,768 tokens like the other two. For longer prompts, raise it when starting:
+
+```bash
+CHAT_MAX_MODEL_LEN=262144 uv run python -m app.aux_models up chat --profile qwen3.8-27b
+```
+
+Speed and engine comparisons for this model, measured with a smaller memory fraction, are in
+[Benchmarking](benchmarking.md#results-qwen38-27b-on-dgx-spark-november-2026).
+
 ## Checking and timing them
 
 ```bash
@@ -106,6 +127,10 @@ uv run python bench/chat_check.py perf --model openai/gpt-oss-120b \
 # Gemma: thinking is a switch, so the JSON and repeatability checks run with it off and on.
 uv run python bench/chat_check.py checks --thinking-switch --model nvidia/Gemma-4-26B-A4B-NVFP4 \
   --label gemma-4-26b-checks --container aie-local-llm-vllm-gemma-4-26b
+
+# Qwen3.8 has the same switch.
+uv run python bench/chat_check.py checks --thinking-switch --model nvidia/Qwen3.8-27B-NVFP4 \
+  --label qwen3.8-27b-checks --container aie-local-llm-vllm-qwen3.8-27b
 ```
 
 `checks` uses synthetic data and reports whether JSON-schema output holds with 1, 8 and 24 requests in
