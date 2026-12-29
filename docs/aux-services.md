@@ -1,6 +1,7 @@
 # Auxiliary services: what a client sends
 
-The embedders, rerankers and document parser are called directly, not through the gateway. Start them with
+What the embedders, rerankers and document parser expect from a client that calls them directly.
+[The gateway](gateway.md) builds these requests itself. Start the models with
 `uv run python -m app.aux_models up NAME...` (`list` shows the names); settings are in `config/models.yaml`.
 All ports are on `127.0.0.1`, with no authentication.
 
@@ -21,8 +22,8 @@ and `--port` overrides the port variable.
 
 For all three:
 
-- `model` is the checkpoint's own name (`GET /v1/models` shows it). There are no generic aliases, so a
-  client can use the name in cache and index keys.
+- `model` is the checkpoint's own name (`GET /v1/models` shows it). A server has no generic aliases, so a
+  client can use the name in cache and index keys. The gateway's aliases are a separate, gateway-only thing.
 - A request longer than the input limit is refused with HTTP 400, not truncated.
 - Figures for batch size and concurrency below are where throughput peaked in
   [Benchmarking](benchmarking.md); measured with one service under load at a time.

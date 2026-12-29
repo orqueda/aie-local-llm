@@ -17,7 +17,11 @@
 # Figures marked "estimate" have not been measured at this size.
 #
 # A server run elsewhere takes "base_url" and no runtime: the gateway routes to it, the launcher ignores it.
-# Ports: chat 8000-8009, embedding, reranking and parsing 8010-8019, SGLang 30000.
+# Ports: gateway 9100; chat and decision 8000-8009; embedding, reranking and parsing 8010-8019;
+# SGLang chat 30000.
+#
+# The gateway looks a request's "model" up as an alias, then an entry's name, then a model id.
+# "default_params" (on an entry or an alias; the alias wins) fill request fields the caller left out.
 
 # Compile and kernel-tuning caches, kept between starts. null turns this off.
 cache_dir: ~/.cache/aie-local-llm
@@ -26,10 +30,29 @@ memory:
   # Never planned for: the operating system, a desktop session, other programs.
   reserve_gib: 8
 
+gateway:
+  host: 127.0.0.1
+  port: 9100  # also node_exporter's usual port: change it on a host that runs one
+  timeout_seconds: 600
+  max_connections: 100
+  max_upload_mb: 20
+
+aliases:
+  chat-main: {model: qwen3.5-9b}
+  judge: {model: gemma-4-26b, default_params: {temperature: 0.0, max_tokens: 512}}
+  decision-fast: {model: kev-4b}
+  # The names the decision model's client libraries send by default.
+  kev-latest: {model: kev-4b}
+  jev-latest: {model: kev-4b}
+  embed-default: {model: embed-8b}
+  embed-fast: {model: embed-8b-nvfp4}
+  rerank-default: {model: rerank-8b}
+  parser-doc: {model: parse}
+
 templates:
   vllm-chat:
-    role: chat  # chat | embed | rerank | parse: routing and health grouping
-    kind: chat  # chat | embeddings | classify: the API the server speaks
+    role: chat  # chat | decision | embed | rerank | parse: routing and health grouping
+    kind: chat  # chat | embeddings | classify | systemone: the API the server speaks
     runtime: vllm  # vllm | sglang | llamacpp: how the command is built and memory is capped
     image: vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
     max_model_len: 32768
@@ -67,6 +90,17 @@ templates:
       --dtype: bfloat16
       --attention-backend: flashinfer
 
+  # Typed decisions (yes/no, pick one, rating) on /v1/systemone. No chat.
+  sglang-decision:
+    role: decision
+    kind: systemone
+    runtime: sglang
+    image: lmsysorg/sglang:v0.5.23@sha256:f832b5c39559c9caa900b22ad37c76fcce66470676855c42052102c537812f1f
+    max_model_len: 16384
+    env_prefix: DECISION_
+    flags:
+      --enable-metrics: true
+
   llamacpp-chat:
     role: chat
     kind: chat
@@ -89,6 +123,8 @@ templates:
     image: vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
     max_model_len: 32768
     env_prefix: NEMOTRON_EMBED_
+    # With "input_type" in a request, the gateway adds the model card's prefix for queries or passages.
+    input_format: nemotron
     flags:
       --dtype: bfloat16
       --compilation-config: {compile_mm_encoder: true}
@@ -151,7 +187,7 @@ models:
     description: gpt-oss-120b, mixture of experts with MXFP4 weights (about 61 GiB).
     model: openai/gpt-oss-120b
     revision: b5c939de8f754692c1647ca79fbf85e8c1e70f8a
-    port: 8003
+    port: 8007
     memory: {gpu_gib: 75, host_gib: 10}  # estimate
     flags:
       --reasoning-parser: openai_gptoss
@@ -230,6 +266,17 @@ models:
     gguf: Qwen3.8-27B-Q8_0.gguf
     port: 8002
     memory: {gpu_gib: 32, host_gib: 4}  # estimate
+
+  # ------------------------------------------------------------------------------------ decision
+  kev-4b:
+    extends: sglang-decision
+    description: Kev-4B, typed decisions with probabilities. A question's prompt up to 16,377 tokens.
+    model: jaredpalmer/kev-4b
+    revision: 591dcb5bd6d05eb0b5131ea6608f93f10243335c
+    port: 8003
+    # Measured at 11 GiB: 18.5 GiB with the host. Below about 10.82 GiB the server still starts, but
+    # accepts shorter questions only.
+    memory: {gpu_gib: 11, host_gib: 8, min_gpu_gib: 11}
 
   # ------------------------------------------------------------------------------------ embedding
   embed-8b:

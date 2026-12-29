@@ -50,7 +50,7 @@ VLLM_EXTRA_ARGS='--default-chat-template-kwargs {"enable_thinking":true}' bash d
 
 Each request then takes longer and needs a larger `max_tokens`. vLLM logs a "duplicate keys" note and uses
 your value. The reasoning comes back in the response's `reasoning` field, so `content` holds only the final
-answer. (This gateway doesn't pass `reasoning` on.)
+answer. The gateway returns both as the server sends them.
 
 Before starting, the script checks that the model fits in free memory, and refuses if it does not. The
 first run downloads the model to `~/.cache/huggingface` (several GB) — expect this step to take a few
@@ -70,20 +70,20 @@ docker logs aie-local-llm-qwen3.5-9b
 ## 2. Start the gateway
 
 The gateway reads the same `config/models.yaml` and finds which of its models are running, so there is
-nothing to configure.
+nothing to configure. [The gateway](gateway.md) describes everything it serves.
 
 ```bash
 uv sync
-uv run uvicorn app.main:app --port 9100
+uv run python -m app        # http://127.0.0.1:9100
 ```
 
 ```bash
 curl http://127.0.0.1:9100/health
 # {"status":"ok","chat":[{"name":"qwen3.5-9b","model":"Qwen/Qwen3.5-9B","url":"http://127.0.0.1:8000/v1"}],
-#  "embed":[],"rerank":[],"parse":[]}
+#  "decision":[],"embed":[],"rerank":[],"parse":[]}
 
 curl http://127.0.0.1:9100/v1/models
-# {"object":"list","data":[{"id":"Qwen/Qwen3.5-9B", ...}]}
+# every alias and entry, e.g. {"id":"chat-main","role":"chat","status":"running", ...}
 ```
 
 ## 3. Ask it something
@@ -159,7 +159,7 @@ find . -path ./.venv -prune -o \
 | `/health` of the server never returns 200 | Model still downloading/loading | `docker logs -f aie-local-llm-qwen3.5-9b` and wait; this model takes about 3 to 4 minutes to load once downloaded |
 | Gateway returns 503, `The model is not running...` | The container is not up, or still loading | Start it with the command in the message; `uv run python -m app.aux_models status` shows its state |
 | Gateway returns 502 | The model server failed the request | `docker logs aie-local-llm-qwen3.5-9b` |
-| Gateway returns `{"detail":"The requested model/engine is not configured."}` | The request's `"model"` is neither a model id nor a name in `config/models.yaml` | Send `Qwen/Qwen3.5-9B` or `qwen3.5-9b`; `curl http://127.0.0.1:9100/v1/models` lists what is running |
+| Gateway returns 404, `There is no model '...'` | The request's `"model"` is not an alias, a name or a model id in `config/models.yaml` | Send `chat-main`, `qwen3.5-9b` or `Qwen/Qwen3.5-9B`; `curl http://127.0.0.1:9100/v1/models` lists the names |
 | `docker logs` shows "sending unauthenticated requests to the HF Hub" | `HF_TOKEN` isn't set in `.env` | Set it in `.env` (see step 0), then `bash docker/stop.sh` and relaunch |
 | Answer is slow or cut off before it starts | Thinking is on (`VLLM_EXTRA_ARGS`, or another reasoning model) | Relaunch without the override (step 1), or raise `max_tokens` |
 | Answer is truncated or ends with garbled text (e.g. a stray `cw` near `</think>`) | A Qwen3 model that is not in `config/models.yaml` was launched without `--reasoning-parser qwen3`, so vLLM can't split thinking from the answer | Relaunch with `VLLM_EXTRA_ARGS` including `--reasoning-parser qwen3` |

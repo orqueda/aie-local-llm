@@ -1,6 +1,6 @@
 # aie-local-llm
 
-Serve open-weight models locally on an NVIDIA DGX Spark (aarch64, unified GPU/CPU memory) and expose them through a single OpenAI-compatible endpoint. Inference engines (vLLM, SGLang, LMCache-accelerated vLLM) each run in their own container. The FastAPI gateway in `app/` is only an HTTP client to the running engines. Other models (embedding, reranking, document-parsing) can be hosted the same way, each in its own container with its own port, and called directly by whatever client needs them — this repo only hosts them, it doesn't orchestrate retrieval or any other pipeline across them.
+Serve open-weight models locally on an NVIDIA DGX Spark (aarch64, unified GPU/CPU memory) and expose them through a single OpenAI-compatible endpoint. Inference engines (vLLM, SGLang, LMCache-accelerated vLLM) each run in their own container. The FastAPI gateway in `app/` is only an HTTP client to the running engines: one OpenAI-compatible address for chat, decision, embedding, reranking and document-parsing models, each in its own container with its own port. Each request goes to one model — this repo only hosts them, it doesn't orchestrate retrieval or any other pipeline across them.
 
 > **This file is public.** Keep it free of roadmap, customer, employer, and internal design details.
 
@@ -20,7 +20,7 @@ uv run pytest tests/unit                  # unit tests
 uv run pytest tests/contract              # API contract tests (separate suite)
 uv run ruff check . && uv run ruff format --check .   # lint and format check
 uv run mypy .                                         # static types (strict; see [tool.mypy])
-uv run uvicorn app.main:app --port <port>             # gateway (binds 127.0.0.1 by default)
+uv run python -m app                                  # gateway (address in config/models.yaml)
 uv run streamlit run ui/app.py --server.address 127.0.0.1 --server.port 8502
 uv run python -m app.aux_models up NAME   # start a model if it fits (list, check, status, down)
 bash docker/vllm/run.sh                   # or docker/sglang/run.sh, docker/vllm-lmcache/run.sh

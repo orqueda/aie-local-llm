@@ -1,12 +1,11 @@
 # AI Engineering - Running Local Models on NVIDIA DGX Spark
 
-A local-model hosting gateway for this DGX Spark. It runs LLM inference via **vLLM**, **SGLang**,
-**LMCache**-accelerated vLLM, or the **llama.cpp** server (each in its own Docker container, exposing an
-OpenAI-compatible API), and re-exposes every running chat model behind a single OpenAI-compatible
-`/v1/chat/completions` endpoint — so it can be used as a drop-in local LLM provider for any application
-that already speaks the OpenAI API. Other models (an embedder, a reranker, a document-parsing model) can
-be hosted the same way, each in its own container on its own port; this repo only hosts them; a separate
-application calls them directly to build whatever retrieval/RAG pipeline it needs.
+A local-model hosting gateway for this DGX Spark. It runs inference via **vLLM**, **SGLang**,
+**LMCache**-accelerated vLLM, or the **llama.cpp** server (each model in its own Docker container, exposing
+an HTTP API), and serves all of them from one OpenAI-compatible address: chat, typed decisions, embeddings,
+reranking and document parsing — so it can be used as a drop-in local model provider for any application
+that already speaks the OpenAI API. It hosts models; it does not orchestrate a retrieval or other pipeline
+across them.
 
 New to this box? Start with the tutorials:
 
@@ -41,12 +40,10 @@ client = OpenAI(base_url="http://<this-host>:9100/v1", api_key="not-needed")
   run at once, as long as it fits in memory.
 - **Engines**: vLLM, SGLang, LMCache-accelerated vLLM and llama.cpp each run as their own Docker container.
   This app never runs GPU inference in-process — it's purely an HTTP client to the engines.
-- **Gateway** (`app/`): FastAPI app. It routes each `/v1/chat/completions` request to the chat model the
-  request names (`app/services/engines/` and `app/services/chat/`) and reports what is running.
-- **Other hosted models**: embedders, rerankers and a document-parsing model, each served by its own vLLM
-  container — see "Hosting other models" below. This gateway doesn't call them; a separate application
-  does.
-- **UI** (`ui/`): a small Streamlit app for manually testing chat completions.
+- **Gateway** (`app/`): FastAPI app. It looks up the request's `model` (an alias, a catalogue name or a model
+  id), forwards the request to that model's server, and reports what is running. See
+  [The gateway](docs/gateway.md).
+- **UI** (`ui/`): a small Streamlit app for manually testing chat and decision models.
 
 ## Running models
 
@@ -194,9 +191,8 @@ watch -n1 "awk '/MemTotal/{t=\$2}/MemAvailable/{a=\$2}END{printf \"Used: %.1f GB
 
 ### Hosting other models
 
-Embedders, rerankers and a document parser each run as their own vLLM container on their own loopback
-port. Nothing in this gateway calls them; call their endpoints directly from whatever application needs
-them.
+Embedders, rerankers, a document parser and a decision model (`kev-4b`) each run in their own container on
+their own loopback port. Call them through the gateway or directly.
 
 ```bash
 uv run python -m app.aux_models up embed-8b rerank-8b parse   # 127.0.0.1:8010, 8011, 8012
@@ -229,24 +225,20 @@ has its own tutorial with a worked request/response:
 
 ```bash
 uv sync
-uv run uvicorn app.main:app --port 9100
+uv run python -m app        # http://127.0.0.1:9100, from config/models.yaml
 ```
-
-Any free port works (check with `ss -ltn`); the examples use 9100 because 9000 is often taken by other
-local services (for example, ClickHouse's native protocol). uvicorn binds `127.0.0.1` by default.
 
 ```bash
 curl http://127.0.0.1:9100/health         # every running model, by role
-curl http://127.0.0.1:9100/health/chat    # one role: chat, embed, rerank or parse; 503 if none runs
-curl http://127.0.0.1:9100/v1/models      # the chat models that answer now
+curl http://127.0.0.1:9100/v1/models      # every name a request can use, with its status
 curl -X POST http://127.0.0.1:9100/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model": "Qwen/Qwen3.5-9B", "messages": [{"role": "user", "content": "hi"}]}'
+  -d '{"model": "chat-main", "messages": [{"role": "user", "content": "hi"}]}'
 ```
 
-A request's `model` is a model id or a name from the catalogue (`qwen3.5-9b`), which tells apart two
-entries serving the same model. A model that is in the catalogue but not running gets a 503 that names the
-command to start it. To route to a server run elsewhere, add an entry with `base_url` and no runtime.
+A model that is in the catalogue but not running gets a 503 that names the command to start it.
+[The gateway](docs/gateway.md) lists every endpoint, the aliases, errors and the optional API key. To route
+to a server run elsewhere, add an entry with `base_url` and no runtime.
 
 ## Running the UI
 
@@ -297,5 +289,5 @@ together with a reply, and `tools` needs the engine started with `--enable-auto-
 uv run pytest
 ```
 
-No GPU, Docker, or network access required — the engine is replaced with a deterministic fake
-(`app/services/engines/fake.py`) via FastAPI's `dependency_overrides` in `tests/conftest.py`.
+No GPU, Docker, or network access required — the model servers are replaced with fakes through FastAPI's
+`dependency_overrides` in `tests/conftest.py`.

@@ -3,8 +3,8 @@
 This walks through serving [`nvidia/Nemotron-3.5-Parse`](https://huggingface.co/nvidia/Nemotron-3.5-Parse)
 through vLLM as a standalone document-parsing service, and sending it a page image directly.
 
-Like the embedder and reranker in Tutorials 2 and 3, this isn't called by this repo's gateway —
-`docker/nemotron-parse/run.sh` hosts the model on its own port (`127.0.0.1:8012`). It's a small
+`docker/nemotron-parse/run.sh` hosts the model on its own port (`127.0.0.1:8012`), and this tutorial calls it
+directly; [the gateway](gateway.md#document-parsing) takes the image and builds this request itself. It's a small
 vision-language model (BF16 weights are ~2.5 GB, far smaller than the embed/rerank pair) that reads a
 page image and returns its content as text/markdown. It's served through the plain chat-completions API
 (`/v1/chat/completions`), not the optional `/v1/parse` endpoint, which isn't guaranteed enabled.

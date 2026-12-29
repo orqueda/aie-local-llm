@@ -197,8 +197,20 @@ def test_a_server_run_elsewhere_is_not_started() -> None:
             "base_url": "http://192.0.2.1:8000/v1",
         }
     }
+    data["aliases"] = {}
     with pytest.raises(ValueError, match="run elsewhere"):
         resolve(Catalogue.model_validate(data), "remote")
+
+
+def test_decision_model_command_pins_its_revision_and_memory(docker: FakeDocker) -> None:
+    command = make_launcher(docker).command(server("kev-4b"))
+    assert flag(command, "-p") == "127.0.0.1:8003:30000"
+    assert flag(command, "--revision") == CATALOGUE.models["kev-4b"].revision
+    assert float(flag(command, "--mem-fraction-static")) == pytest.approx(11 / TOTAL, abs=1e-4)
+    assert flag(command, "--context-length") == "16384"
+    assert "--enable-metrics" in command
+    # The chat template's flags do not apply, and a first start must be able to reach the Hub.
+    assert "--dtype" not in command and "HF_HUB_OFFLINE=1" not in command
 
 
 def test_flag_values_are_rendered_and_ranges_expanded() -> None:
@@ -627,7 +639,7 @@ def chat_server(sha_of: bytes = b"vocabulary") -> Server:
 def test_chat_command_has_the_entry_settings(docker: FakeDocker) -> None:
     command = make_launcher(docker).command(server("gpt-oss-120b"))
     assert flag(command, "--name") == "aie-local-llm-gpt-oss-120b"
-    assert flag(command, "-p") == "127.0.0.1:8003:8000"
+    assert flag(command, "-p") == "127.0.0.1:8007:8000"
     assert float(flag(command, "--gpu-memory-utilization")) == pytest.approx(75 / TOTAL, abs=1e-4)
     assert flag(command, "--max-model-len") == "32768"
     assert flag(command, "--reasoning-parser") == "openai_gptoss"
@@ -718,7 +730,7 @@ def test_cache_file_stays_inside_the_cache(path: str) -> None:
 
 @pytest.fixture(autouse=True)
 def no_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
-    prefixes = ("NEMOTRON_", "CHAT_", "VLLM_", "SGLANG_", "LLAMACPP_", "LMCACHE_")
+    prefixes = ("NEMOTRON_", "CHAT_", "DECISION_", "VLLM_", "SGLANG_", "LLAMACPP_", "LMCACHE_")
     for name in list(os.environ):
         if name.startswith(prefixes):
             monkeypatch.delenv(name)

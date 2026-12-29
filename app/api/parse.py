@@ -1,0 +1,88 @@
+"""One image in, Markdown or text out. Takes a file upload or JSON."""
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
+from starlette.datastructures import UploadFile
+
+from app.api import forward
+from app.api.deps import get_proxy, get_registry, get_settings
+from app.core.catalogue import Gateway
+from app.schemas.parse import Page, ParseOptions, ParseRequest, ParseResponse, UsageInfo
+from app.services.adapters import parse
+from app.services.errors import BadRequest
+from app.services.registry import Registry
+from app.services.reverse_proxy import Proxy
+
+router = APIRouter()
+
+
+async def _limited(request: Request, max_bytes: int) -> Request:
+    """The request with its body read, refused as soon as it is too large."""
+    too_large = BadRequest("The request is too large.", status_code=413)
+    declared = request.headers.get("content-length", "")
+    if declared.isdecimal() and int(declared) > max_bytes:
+        raise too_large
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > max_bytes:
+            raise too_large
+        chunks.append(chunk)
+    body = b"".join(chunks)
+
+    async def replay() -> dict[str, object]:
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    return Request(request.scope, replay)
+
+
+async def _from_form(request: Request) -> tuple[ParseOptions, bytes]:
+    async with request.form() as form:
+        fields = {key: value for key, value in form.items() if isinstance(value, str)}
+        options = ParseOptions.model_validate(fields)
+        upload = form.get("file")
+        if not isinstance(upload, UploadFile):
+            raise BadRequest("Send the image as the form field 'file'.", param="file")
+        return options, await upload.read()
+
+
+async def _from_json(request: Request) -> tuple[ParseOptions, bytes]:
+    payload = ParseRequest.model_validate_json(await request.body())
+    if payload.image_base64 is not None:
+        return payload, parse.decode_base64(payload.image_base64, "image_base64")
+    if payload.url is not None:
+        return payload, parse.from_url(payload.url, "url")
+    assert payload.document is not None  # the model requires one of the three
+    return payload, parse.from_url(payload.document.url, "document")
+
+
+@router.post("/parse", response_model=ParseResponse)
+@router.post("/ocr", response_model=ParseResponse)
+async def parse_image(
+    request: Request,
+    registry: Registry = Depends(get_registry),
+    proxy: Proxy = Depends(get_proxy),
+    settings: Gateway = Depends(get_settings),
+) -> ParseResponse:
+    max_image = int(settings.max_upload_mb * 1024 * 1024)
+    # Base64 in JSON is a third longer than the image.
+    body = await _limited(request, max_image * 4 // 3 + 65536)
+    multipart = request.headers.get("content-type", "").startswith("multipart/form-data")
+    try:
+        options, image = await (_from_form if multipart else _from_json)(body)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
+
+    resolved = await forward.resolve(request, registry, options.model, ("parse",))
+    model = resolved.model.model
+    upstream = parse.request_body(
+        model, image, options.output_format, resolved.default_params, max_image
+    )
+    data, _ = await proxy.json(f"{resolved.model.url}/chat/completions", upstream)
+    text, finish_reason = parse.page(data)
+    return ParseResponse(
+        model=model,
+        pages=[Page(index=0, markdown=text, finish_reason=finish_reason)],
+        usage_info=UsageInfo(pages_processed=1),
+    )

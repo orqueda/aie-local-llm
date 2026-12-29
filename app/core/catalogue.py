@@ -1,4 +1,4 @@
-"""``config/models.yaml``: every model that can be started or routed to.
+"""``config/models.yaml``: every model that can be started or routed to, and the gateway's names.
 
 The gateway and the launcher read the same entries. Reading them starts nothing.
 """
@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.core.config import clear_config_cache, load_yaml
 
 FlagValue = bool | int | float | str | list[int | str] | dict[str, Any] | None
-Role = Literal["chat", "embed", "rerank", "parse"]
+Role = Literal["chat", "decision", "embed", "rerank", "parse"]
 ROLES: tuple[Role, ...] = get_args(Role)
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -51,10 +51,29 @@ class Reserve(_Strict):
     reserve_gib: float = Field(ge=0)
 
 
+class Gateway(_Strict):
+    """Where the gateway listens and how it talks to the model servers."""
+
+    host: str = "127.0.0.1"
+    port: int | None = Field(default=None, gt=0, lt=65536)
+    timeout_seconds: float = Field(default=600, gt=0)
+    """Longest silence from a model server before a request fails."""
+    max_connections: int = Field(default=100, gt=0)
+    max_upload_mb: float = Field(default=20, gt=0)
+    """Largest image the parse endpoint accepts."""
+
+
+class Alias(_Strict):
+    """A stable name a client can send; the model behind it is chosen here."""
+
+    model: str
+    default_params: dict[str, Any] = Field(default_factory=dict)
+
+
 class ModelEntry(_Strict):
     description: str
     role: Role
-    kind: Literal["embeddings", "classify", "chat"]
+    kind: Literal["embeddings", "classify", "chat", "systemone"]
     model: str
     extends: str | None = None
     runtime: Literal["vllm", "sglang", "llamacpp"] | None = None
@@ -80,6 +99,10 @@ class ModelEntry(_Strict):
     chat_template: bool = False
     draft_tokens: int = Field(default=0, ge=0, le=32)
     max_num_seqs: int | None = Field(default=None, gt=0)
+    default_params: dict[str, Any] = Field(default_factory=dict)
+    """Request fields the gateway adds when the caller does not send them."""
+    input_format: Literal["nemotron"] | None = None
+    """How the gateway formats embedding input that states its ``input_type``."""
 
     @property
     def launchable(self) -> bool:
@@ -125,6 +148,8 @@ def merge(template: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
 class Catalogue(_Strict):
     cache_dir: str | None = None
     memory: Reserve
+    gateway: Gateway = Field(default_factory=Gateway)
+    aliases: dict[str, Alias] = Field(default_factory=dict)
     templates: dict[str, dict[str, Any]] = Field(default_factory=dict)
     models: dict[str, ModelEntry]
 
@@ -153,6 +178,20 @@ class Catalogue(_Strict):
             if entry.port in ports:
                 raise ValueError(f"{name} and {ports[entry.port]} share port {entry.port}")
             ports[entry.port] = name
+        if self.gateway.port in ports:
+            raise ValueError(f"{ports[self.gateway.port]} uses the gateway's port")
+        return self
+
+    @model_validator(mode="after")
+    def _aliases(self) -> Self:
+        model_ids = {entry.served_model for entry in self.models.values()}
+        for name, alias in self.aliases.items():
+            if not _NAME.match(name):
+                raise ValueError(f"not a usable alias: {name!r}")
+            if name in self.models or name in model_ids:
+                raise ValueError(f"alias {name} hides a model of the same name")
+            if alias.model not in self.models:
+                raise ValueError(f"alias {name} points at an unknown model: {alias.model}")
         return self
 
     def get(self, name: str) -> ModelEntry:

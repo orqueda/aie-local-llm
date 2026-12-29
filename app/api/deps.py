@@ -1,15 +1,22 @@
 from functools import lru_cache
 
-from app.core.catalogue import get_catalogue
-from app.services.chat.service import ChatService
-from app.services.engines.registry import EngineRegistry
+from fastapi import Request
+
+from app.core.catalogue import Gateway, get_catalogue
+from app.services.registry import Registry
+from app.services.reverse_proxy import Proxy
 
 
 @lru_cache
-def get_engine_registry() -> EngineRegistry:
-    return EngineRegistry.from_catalogue(get_catalogue())
+def get_registry() -> Registry:
+    return Registry.from_catalogue(get_catalogue())
 
 
-@lru_cache
-def get_chat_service() -> ChatService:
-    return ChatService(registry=get_engine_registry())
+def get_proxy(request: Request) -> Proxy:
+    """The one proxy of the running application, made at startup."""
+    proxy: Proxy = request.app.state.proxy
+    return proxy
+
+
+def get_settings() -> Gateway:
+    return get_catalogue().gateway

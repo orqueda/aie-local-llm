@@ -3,8 +3,8 @@
 This walks through serving [`nvidia/Nemotron-3.5-Rerank-8B-BF16`](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-8B-BF16)
 through vLLM as a standalone reranking service, and scoring a query/document pair directly.
 
-Like the embedder in Tutorial 2, this isn't called by this repo's gateway — `docker/nemotron-rerank/run.sh`
-hosts the model on its own port (`127.0.0.1:8011`). This is a cross-encoder: given a query and a candidate
+`docker/nemotron-rerank/run.sh` hosts the model on its own port (`127.0.0.1:8011`), and this tutorial calls it
+directly; [the gateway](gateway.md#reranking) ranks a list of documents in one request. This is a cross-encoder: given a query and a candidate
 document together, it returns a single relevance score, meant for reordering a shortlist a retrieval step
 already produced — not for generating text.
 

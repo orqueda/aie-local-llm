@@ -1,0 +1,174 @@
+# The gateway: one address for every model
+
+The gateway (`app/`) serves chat, typed decisions, embeddings, reranking and document parsing from one
+OpenAI-compatible address. It runs no model itself, and it does not start or stop any: start models with the
+launcher, and the gateway finds the ones that answer.
+
+```bash
+uv sync
+uv run python -m app        # the address in config/models.yaml: http://127.0.0.1:9100
+```
+
+`uv run uvicorn app.main:app --port <port>` works too. Each model server still answers on its own port,
+which is what the benchmarks use.
+
+## Naming a model
+
+A request's `model` is looked up as an **alias**, then an **entry name**, then a **model id**, all from
+`config/models.yaml`. The server receives the model id it serves.
+
+| Alias | Entry | Use |
+|:--|:--|:--|
+| `chat-main` | `qwen3.5-9b` | chat |
+| `judge` | `gemma-4-26b` | chat at temperature 0, at most 512 tokens unless the request says otherwise |
+| `decision-fast`, `kev-latest`, `jev-latest` | `kev-4b` | typed decisions |
+| `embed-default`, `embed-fast` | `embed-8b`, `embed-8b-nvfp4` | embeddings |
+| `rerank-default` | `rerank-8b` | reranking |
+| `parser-doc` | `parse` | document parsing |
+
+An alias keeps client code unchanged when the model behind it changes. A changed `embed-*` alias means other
+vectors: rebuild any index made with the old model.
+
+An alias or an entry may carry `default_params`. They fill only the fields a request does not send; an alias's
+win over the entry's.
+
+## Endpoints
+
+Each is also served without `/v1`.
+
+| Endpoint | Models | What the gateway does |
+|:--|:--|:--|
+| `POST /v1/chat/completions` | chat, parse | passes the request on |
+| `POST /v1/completions` | chat | passes the request on |
+| `POST /v1/systemone` | decision | passes the request on |
+| `POST /v1/embeddings` | embed | passes it on, or applies the model's input format |
+| `POST /v1/rerank` | rerank | scores each document with `/classify` |
+| `POST /v1/parse`, `POST /v1/ocr` | parse | builds the parser's request from an image |
+| `GET /v1/models`, `GET /v1/models/{id}` | all | names, with `role` and `status` |
+| `GET /v1/model/info` | all | entry, model, runtime, status and planned memory |
+| `GET /health`, `/health/{role}` | all | the running models; a role with none is a 503 |
+| `GET /health/liveliness`, `/health/readiness` | - | the process answers; its configuration is loaded |
+
+Where the gateway passes a request on, every field reaches the server, including tools, `response_format`,
+`reasoning_effort`, `chat_template_kwargs` and image input, and the server's answer comes back unchanged.
+Streaming works as with the server itself.
+
+## Chat
+
+```bash
+curl http://127.0.0.1:9100/v1/chat/completions -H "Content-Type: application/json" \
+  -d '{"model": "chat-main", "messages": [{"role": "user", "content": "hi"}]}'
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:9100/v1", api_key="not-needed")
+client.chat.completions.create(model="chat-main", messages=[{"role": "user", "content": "hi"}])
+```
+
+## Embeddings
+
+Add `input_type` (`query`, or `passage` / `document`) and the gateway applies the embedder's format: its
+prefix, the escaping of control markers and `add_special_tokens: false`.
+
+```bash
+curl http://127.0.0.1:9100/v1/embeddings -H "Content-Type: application/json" \
+  -d '{"model": "embed-default", "input": ["How long is the warranty?"], "input_type": "query"}'
+```
+
+Without `input_type` the input is sent as it is, so a client that formats its own text (see
+[Auxiliary services](aux-services.md)) is not prefixed twice. The OpenAI SDK passes it with
+`extra_body={"input_type": "query"}`.
+
+## Reranking
+
+```bash
+curl http://127.0.0.1:9100/v1/rerank -H "Content-Type: application/json" \
+  -d '{"model": "rerank-default", "query": "How long is the warranty?",
+       "documents": ["The warranty lasts two years.", "Returns take five days."],
+       "top_n": 2, "return_documents": true}'
+```
+
+The answer has `results`, best first, each with `index`, `relevance_score` and, if asked for, `document`;
+`meta.tokens.input_tokens` counts what was read. `relevance_score` is the logistic function of the model's
+raw score, so it lies between 0 and 1. Text documents only; at most 32 are scored at a time per request.
+
+## Document parsing
+
+One image per request, as a file upload or as JSON:
+
+```bash
+curl http://127.0.0.1:9100/v1/parse -F model=parser-doc -F file=@page.png
+
+curl http://127.0.0.1:9100/v1/parse -H "Content-Type: application/json" \
+  -d '{"model": "parser-doc", "output_format": "text", "image_base64": "'"$(base64 -w0 page.png)"'"}'
+```
+
+The JSON form takes one of `image_base64`, `url`, or `document` (`{"type": "image_url", "image_url": "..."}`,
+or the same with `document_url`). The answer is `{"object": "ocr", "model", "pages": [{"index", "markdown",
+"finish_reason"}], "usage_info": {"pages_processed"}}`.
+
+- PNG, JPEG, WEBP, GIF, BMP and TIFF, up to `gateway.max_upload_mb` (20). PDF files are not accepted: send
+  each page as an image.
+- URLs must be base64 `data:` URLs. The gateway does not fetch from the network.
+- `output_format` is `markdown` (default) or `text`. The box and class tokens are removed; tables stay as the
+  model writes them (LaTeX), which differs from the model repository's own postprocessing.
+- `finish_reason: "length"` means the page was cut off.
+
+## Typed decisions
+
+A decision model answers typed questions about a text and returns probabilities instead of prose.
+
+```bash
+uv run python -m app.aux_models up kev-4b     # jaredpalmer/kev-4b on SGLang, about 19 GiB
+```
+
+```bash
+curl http://127.0.0.1:9100/v1/systemone -H "Content-Type: application/json" -d '{
+  "model": "kev-latest",
+  "state": "Shoes arrived two weeks late and in the wrong size. Also I see two charges on my card.",
+  "questions": {
+    "department": {"type": "choice", "instructions": "Which team should handle this?",
+      "criteria": {"returns": "Exchanges, refunds, wrong items", "billing": "Charges and payments"}},
+    "escalate": {"type": "noul", "instructions": "Does this need urgent human attention?"},
+    "frustration": {"type": "score", "instructions": "How frustrated is the customer?",
+      "criteria": ["Calm", "Frustrated", "Very angry"]}
+  }
+}'
+```
+
+- `noul` is yes or no and returns the probability of yes. `choice` returns the chosen option, a `confidence`
+  and a probability for each. `score` returns an expected value and a probability for each level; the most
+  likely level can be a better reading than the expected value.
+- Each question's prompt, text included, can be up to 16,377 tokens. Every question reads the whole text
+  again, so it is fast for short texts only: on this machine, three questions took about 0.1 s on 200 words,
+  0.8 s on 2,000 and 7 s on 15,000 (measured against the server itself).
+- The first start needs access to Hugging Face. Below about 10.82 GiB of GPU memory the server still starts
+  but accepts shorter questions only.
+
+## Errors and headers
+
+Errors have the OpenAI shape, `{"error": {"message", "type", "param", "code"}}`:
+
+| Status | Meaning |
+|:--|:--|
+| 400 | a bad request, or a model that does not serve this endpoint |
+| 401 | a missing or wrong key |
+| 404 | no such model |
+| 503 | the model is not running; the message has the command that starts it |
+| 502 | the model server could not be reached or failed; see `docker logs` |
+
+A server's own refusal (a prompt that is too long, say) keeps its status and message. A server that was not
+reached, or answered with a temporary error, is tried three times; a slow answer is not asked for again, and
+nothing is retried once a stream has started. `gateway.timeout_seconds` (600) is the longest silence allowed.
+
+Responses carry `x-request-id` (yours, if you send one), `x-gateway-model` (the entry that served),
+`x-gateway-model-api-base`, `x-gateway-response-duration-ms` (to the first byte) and
+`x-gateway-attempted-fallbacks` (always 0: there is no fallback to another model).
+
+## Access
+
+The gateway listens on `127.0.0.1` (`gateway.host`); keep it there on a shared network. To require a key,
+set `GATEWAY_API_KEY` in `.env` and send `Authorization: Bearer <key>`. It then protects every endpoint
+except the liveliness and readiness checks. The model servers' own ports have no key.

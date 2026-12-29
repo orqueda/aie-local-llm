@@ -121,8 +121,8 @@ above.
 ## 3. Confirm each one still works, concurrently
 
 ```bash
-# Gateway -> chat LLM
-uv run uvicorn app.main:app --port 9100 &
+# Gateway -> chat LLM (it serves the other three too: see docs/gateway.md)
+uv run python -m app &
 curl http://127.0.0.1:9100/v1/chat/completions -X POST -H "Content-Type: application/json" \
   -d '{"model":"Qwen/Qwen3.5-9B","messages":[{"role":"user","content":"Say OK."}],"max_tokens":10,"temperature":0}'
 

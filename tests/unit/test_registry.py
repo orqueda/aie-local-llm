@@ -1,72 +1,69 @@
+"""Names, default parameters and status, on the shipped catalogue."""
+
 import pytest
 
-from app.core.catalogue import Catalogue, get_catalogue
-from app.services.engines.errors import EngineNotFoundError, EngineNotRunningError
-from app.services.engines.health import Prober
-from app.services.engines.registry import EngineRegistry
+from app.core.catalogue import get_catalogue
+from app.services.errors import BadRequest, ModelNotRunning, UnknownModel
+from app.services.health import Prober
+from app.services.registry import ContainerNames, Registry
 
 
-def registry(up: set[str]) -> EngineRegistry:
+def registry(up: set[str]) -> Registry:
     """The shipped catalogue, with the named models answering."""
     catalogue = get_catalogue()
     urls = {f"http://127.0.0.1:{catalogue.models[name].port}/health" for name in up}
-    return EngineRegistry.from_catalogue(catalogue, Prober(urls.__contains__, ttl_s=0))
+    return Registry.from_catalogue(catalogue, Prober(urls.__contains__, ttl_s=0), set)
 
 
-def test_resolve_by_name_or_model_id() -> None:
-    engines = registry({"gemma-4-26b"})
-    by_name = engines.resolve("gemma-4-26b")
-    assert by_name.model == "nvidia/Gemma-4-26B-A4B-NVFP4"
-    assert engines.resolve("nvidia/Gemma-4-26B-A4B-NVFP4") is by_name
+def test_resolve_by_alias_name_or_model_id() -> None:
+    reg = registry({"gemma-4-26b"})
+    for name in ("judge", "gemma-4-26b", "nvidia/Gemma-4-26B-A4B-NVFP4"):
+        assert reg.resolve(name, ["chat"]).model.name == "gemma-4-26b"
+    assert reg.resolve("judge", ["chat"]).default_params == {"temperature": 0.0, "max_tokens": 512}
+    assert reg.resolve("gemma-4-26b", ["chat"]).default_params == {}
 
 
 def test_a_model_id_goes_to_the_first_entry_that_runs() -> None:
     model = "nvidia/Qwen3.8-27B-NVFP4"
-    assert registry({"qwen3.8-27b-long"}).resolve(model).name == "qwen3.8-27b-long"
+    one = registry({"qwen3.8-27b-long"}).resolve(model, ["chat"])
+    assert one.model.name == "qwen3.8-27b-long"
     both = registry({"qwen3.8-27b", "qwen3.8-27b-long"})
-    assert both.resolve(model).name == "qwen3.8-27b"
-    assert both.resolve("qwen3.8-27b-long").name == "qwen3.8-27b-long"
+    assert both.resolve(model, ["chat"]).model.name == "qwen3.8-27b"
 
 
 def test_a_configured_model_that_is_not_running_says_how_to_start_it() -> None:
-    with pytest.raises(EngineNotRunningError) as error:
-        registry(set()).resolve("gpt-oss-120b")
-    assert "up gpt-oss-120b" in error.value.safe_message
+    with pytest.raises(ModelNotRunning, match="up gpt-oss-120b"):
+        registry(set()).resolve("gpt-oss-120b", ["chat"])
 
 
-@pytest.mark.parametrize("name", ["unknown", "embed-8b"])
-def test_only_chat_models_are_routed(name: str) -> None:
-    with pytest.raises(EngineNotFoundError):
-        registry({"embed-8b"}).resolve(name)
+def test_unknown_names_and_wrong_roles() -> None:
+    reg = registry({"embed-8b"})
+    with pytest.raises(UnknownModel):
+        reg.resolve("unknown", ["chat"])
+    with pytest.raises(BadRequest, match="role embed"):
+        reg.resolve("embed-default", ["chat"])
 
 
 def test_running_is_listed_by_role() -> None:
-    engines = registry({"embed-8b", "parse", "qwen3.5-9b"})
-    assert [t.name for t in engines.running("chat")] == ["qwen3.5-9b"]
-    assert [t.name for t in engines.running("parse")] == ["parse"]
-    assert engines.running("rerank") == []
+    reg = registry({"embed-8b", "parse", "qwen3.5-9b", "kev-4b"})
+    assert [m.name for m in reg.running("chat")] == ["qwen3.5-9b"]
+    assert [m.name for m in reg.running("decision")] == ["kev-4b"]
+    assert reg.running("rerank") == []
 
 
-def test_a_server_run_elsewhere_is_probed_at_its_model_list() -> None:
-    data = get_catalogue().model_dump()
-    data["models"] = {
-        "remote": {
-            "description": "Elsewhere.",
-            "role": "chat",
-            "kind": "chat",
-            "model": "org/model",
-            "base_url": "http://192.0.2.1:8000/v1",
-        }
-    }
-    probed: list[str] = []
+def test_container_names_are_read_briefly_cached() -> None:
+    now = [0.0]
+    calls: list[int] = []
 
-    def answers(url: str) -> bool:
-        probed.append(url)
-        return True
+    def names() -> set[str]:
+        calls.append(1)
+        return {"a"}
 
-    engines = EngineRegistry.from_catalogue(Catalogue.model_validate(data), Prober(answers))
-    assert engines.resolve("remote").model == "org/model"
-    assert probed == ["http://192.0.2.1:8000/v1/models"]
+    cached = ContainerNames(names, ttl_s=3, clock=lambda: now[0])
+    assert cached() == {"a"} == cached()
+    now[0] = 3
+    cached()
+    assert len(calls) == 2
 
 
 def test_probe_results_are_kept_briefly() -> None:

@@ -1,54 +1,210 @@
-import os
-from collections.abc import Iterator
+"""A small catalogue and fake model servers: no GPU, engine or network."""
 
+import json
+import os
+from collections.abc import AsyncIterator, Callable, Iterator
+from typing import Any
+
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.deps import get_chat_service, get_engine_registry
+from app.api.deps import get_proxy, get_registry, get_settings
+from app.core.catalogue import Catalogue
 from app.main import app
-from app.services.chat.service import ChatService
-from app.services.engines.fake import FakeEngine
-from app.services.engines.health import Prober
-from app.services.engines.registry import EngineRegistry, Target
+from app.services.health import Prober
+from app.services.registry import Registry
+from app.services.reverse_proxy import Proxy
 
-for _key in ("OPENAI_API_KEY", "VLLM_API_KEY", "AIE_LOCAL_LLM_API_KEY"):
+for _key in ("OPENAI_API_KEY", "VLLM_API_KEY", "AIE_LOCAL_LLM_API_KEY", "GATEWAY_API_KEY"):
     os.environ.pop(_key, None)
 
+_IMAGE = "example/server@sha256:" + "0" * 64
 
-@pytest.fixture
-def fake_engine() -> FakeEngine:
-    return FakeEngine(name="fake", model="fake-model")
+
+def _remote(role: str, kind: str, name: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "description": "A fake server.",
+        "role": role,
+        "kind": kind,
+        "model": f"org/{name}",
+        "base_url": f"http://{name}.test/v1",
+        **extra,
+    }
+
+
+def make_catalogue() -> Catalogue:
+    return Catalogue.model_validate(
+        {
+            "memory": {"reserve_gib": 8},
+            "gateway": {"port": 9100, "max_upload_mb": 0.001},
+            "aliases": {
+                "chat-main": {"model": "small"},
+                "judge": {"model": "small", "default_params": {"temperature": 0, "top_p": 0.5}},
+                "kev-latest": {"model": "decider"},
+            },
+            "models": {
+                "small": _remote("chat", "chat", "small", default_params={"temperature": 0.7}),
+                "idle": {
+                    "description": "Never running.",
+                    "role": "chat",
+                    "kind": "chat",
+                    "model": "org/idle",
+                    "runtime": "vllm",
+                    "image": _IMAGE,
+                    "port": 8999,
+                    "max_model_len": 1024,
+                    "memory": {"gpu_gib": 4, "host_gib": 1},
+                },
+                "decider": _remote("decision", "systemone", "decider"),
+                "embedder": _remote("embed", "embeddings", "embedder", input_format="nemotron"),
+                "plain-embedder": _remote("embed", "embeddings", "plain-embedder"),
+                "ranker": _remote("rerank", "classify", "ranker"),
+                "parser": _remote("parse", "chat", "parser"),
+            },
+        }
+    )
+
+
+def sse(*chunks: dict[str, Any], separator: str = "\n\n") -> bytes:
+    events = [f"data: {json.dumps(c)}" for c in chunks] + ["data: [DONE]"]
+    return "".join(e + separator for e in events).encode()
+
+
+class Stream(httpx.AsyncByteStream):
+    """A streamed reply in small pieces, which notes when it is closed."""
+
+    def __init__(self, body: bytes, size: int = 7) -> None:
+        self.body, self.size = body, size
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for start in range(0, len(self.body), self.size):
+            yield self.body[start : start + self.size]
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+USAGE = {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+
+
+class Servers:
+    """Stands in for every model server, and records what each was sent."""
+
+    def __init__(self) -> None:
+        self.requests: list[tuple[str, dict[str, Any]]] = []
+        self.replies: list[httpx.Response | Exception] = []
+        """Used first, in order, before the normal answers."""
+        self.streams: list[Stream] = []
+
+    @property
+    def last(self) -> dict[str, Any]:
+        return self.requests[-1][1]
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        url = str(request.url)
+        self.requests.append((url, body))
+        if self.replies:
+            reply = self.replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        path = request.url.path
+        if path == "/classify":
+            # The document's text is its own score.
+            score = float(body["messages"][1]["content"][0]["text"])
+            return _json({"data": [{"index": 0, "probs": [score]}], "usage": {"prompt_tokens": 4}})
+        if path == "/v1/systemone":
+            return _json({"model": body["model"], "answers": {"q": {"noul": 0.9}}})
+        if path == "/v1/embeddings":
+            return _json(
+                {
+                    "object": "list",
+                    "model": body["model"],
+                    "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2]}],
+                    "usage": {"prompt_tokens": 3, "total_tokens": 3},
+                }
+            )
+        if request.url.host == "parser.test":
+            text = "<x_0.1><y_0.2>**Title**<x_0.5><y_0.3><class_Title>\n\n\n\nBody.</s>"
+            return _json({"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})
+        if body.get("stream"):
+            return self._stream(body)
+        choice: dict[str, Any] = {"index": 0, "finish_reason": "stop"}
+        if path == "/v1/completions":
+            choice["text"] = "hello back"
+        else:
+            choice["message"] = {"role": "assistant", "content": "hello back"}
+        return _json(
+            {
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "created": 1,
+                "model": body["model"],
+                "choices": [choice],
+                "usage": USAGE,
+            }
+        )
+
+    def _stream(self, body: dict[str, Any]) -> httpx.Response:
+        def chunk(**extra: Any) -> dict[str, Any]:
+            head = {"id": "c1", "object": "chat.completion.chunk", "created": 1}
+            return head | {"model": body["model"]} | extra
+
+        chunks = [
+            chunk(choices=[{"index": 0, "delta": {"content": word}, "finish_reason": None}])
+            for word in ("hello ", "stream")
+        ]
+        if (body.get("stream_options") or {}).get("include_usage"):
+            chunks.append(chunk(choices=[], usage=USAGE))
+        stream = Stream(sse(*chunks))
+        self.streams.append(stream)
+        return httpx.Response(200, stream=stream)
+
+
+def _json(data: dict[str, Any], status: int = 200) -> httpx.Response:
+    return httpx.Response(status, json=data)
 
 
 @pytest.fixture
 def answering() -> set[str]:
     """Names of the fake servers that answer; tests change it."""
-    return {"fake", "embedder"}
-
-
-def _target(name: str, role: str, model: str, engine: FakeEngine | None = None) -> Target:
-    return Target(name, role, model, f"http://127.0.0.1/{name}/v1", name, engine)
+    return {"small", "decider", "embedder", "plain-embedder", "ranker", "parser"}
 
 
 @pytest.fixture
-def fake_registry(fake_engine: FakeEngine, answering: set[str]) -> EngineRegistry:
-    targets = [
-        _target("fake", "chat", "fake-model", fake_engine),
-        _target("idle", "chat", "idle-model", FakeEngine(name="idle", model="idle-model")),
-        _target("embedder", "embed", "embed-model"),
-    ]
-    return EngineRegistry(targets, Prober(answering.__contains__, ttl_s=0))
+def starting() -> set[str]:
+    """Names with a container."""
+    return set()
 
 
 @pytest.fixture
-def chat_service(fake_registry: EngineRegistry) -> ChatService:
-    return ChatService(registry=fake_registry)
+def servers() -> Servers:
+    return Servers()
 
 
 @pytest.fixture
-def client(fake_registry: EngineRegistry, chat_service: ChatService) -> Iterator[TestClient]:
-    app.dependency_overrides[get_engine_registry] = lambda: fake_registry
-    app.dependency_overrides[get_chat_service] = lambda: chat_service
+def registry(answering: set[str], starting: set[str]) -> Registry:
+    catalogue = make_catalogue()
+
+    def answers(url: str) -> bool:
+        return httpx.URL(url).host.removesuffix(".test") in answering
+
+    return Registry.from_catalogue(catalogue, Prober(answers, ttl_s=0), lambda: starting)
+
+
+@pytest.fixture
+def client(registry: Registry, servers: Servers) -> Iterator[TestClient]:
+    proxy = Proxy(httpx.AsyncClient(transport=httpx.MockTransport(servers.handle)), base_delay_s=0)
+    settings = make_catalogue().gateway
+    overrides: dict[Callable[..., Any], Callable[..., Any]] = {
+        get_registry: lambda: registry,
+        get_proxy: lambda: proxy,
+        get_settings: lambda: settings,
+    }
+    app.dependency_overrides.update(overrides)
     try:
         yield TestClient(app)
     finally:

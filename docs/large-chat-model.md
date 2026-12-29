@@ -6,7 +6,7 @@ under Apache 2.0.
 
 | Name | Port | Model | Weights | Planned memory, GPU + host | Use it for |
 |:--|--:|:--|--:|--:|:--|
-| `gpt-oss-120b` | 8003 | [`openai/gpt-oss-120b`](https://huggingface.co/openai/gpt-oss-120b), MXFP4 | about 61 GiB | 75 + 10 GiB | the stronger model |
+| `gpt-oss-120b` | 8007 | [`openai/gpt-oss-120b`](https://huggingface.co/openai/gpt-oss-120b), MXFP4 | about 61 GiB | 75 + 10 GiB | the stronger model |
 | `gemma-4-26b` | 8004 | [`nvidia/Gemma-4-26B-A4B-NVFP4`](https://huggingface.co/nvidia/Gemma-4-26B-A4B-NVFP4) | about 18 GiB | 30 + 8 GiB | many requests at once (see below) |
 | `qwen3.8-27b` | 8005 | [`nvidia/Qwen3.8-27B-NVFP4`](https://huggingface.co/nvidia/Qwen3.8-27B-NVFP4) | about 20 GiB | 32 + 8 GiB | a general model with tool calls |
 | `qwen3.8-27b-long` | 8006 | the same | about 20 GiB | 42 + 8 GiB | prompts up to 262,144 tokens |
@@ -41,7 +41,7 @@ The Qwen3.8 weights (about 22 GB) are downloaded the same way.
 uv run python -m app.aux_models check gpt-oss-120b
 
 # Start one. Returns once the server answers on its port.
-uv run python -m app.aux_models up gpt-oss-120b       # 127.0.0.1:8003, about 8 to 9 minutes
+uv run python -m app.aux_models up gpt-oss-120b       # 127.0.0.1:8007, about 8 to 9 minutes
 uv run python -m app.aux_models up gemma-4-26b        # 127.0.0.1:8004, about 4 minutes
 uv run python -m app.aux_models up qwen3.8-27b        # 127.0.0.1:8005, about 6 to 7 minutes
 
@@ -58,8 +58,8 @@ the refusal name what would have to stop, or use `bash docker/stop.sh` to stop e
 
 ## What a client sends to gpt-oss
 
-Call the server directly, at `http://127.0.0.1:8003/v1/chat/completions`. The gateway forwards only the
-messages, `temperature`, `max_tokens` and `stream`.
+Call the server at `http://127.0.0.1:8007/v1/chat/completions`, or the gateway on port 9100, which passes
+every field on.
 
 ```json
 {
@@ -123,9 +123,9 @@ Speed and engine comparisons for this model, measured with a smaller memory frac
 
 ```bash
 uv run python bench/chat_check.py checks --model openai/gpt-oss-120b \
-  --base-url http://127.0.0.1:8003/v1 --label gpt-oss-120b-checks --container aie-local-llm-gpt-oss-120b
+  --base-url http://127.0.0.1:8007/v1 --label gpt-oss-120b-checks --container aie-local-llm-gpt-oss-120b
 uv run python bench/chat_check.py perf --model openai/gpt-oss-120b \
-  --base-url http://127.0.0.1:8003/v1 --label gpt-oss-120b-perf-1k --container aie-local-llm-gpt-oss-120b \
+  --base-url http://127.0.0.1:8007/v1 --label gpt-oss-120b-perf-1k --container aie-local-llm-gpt-oss-120b \
   --prompt-tokens 1000
 
 # Gemma: thinking is a switch, so the JSON and repeatability checks run with it off and on.

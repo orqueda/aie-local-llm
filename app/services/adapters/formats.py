@@ -1,0 +1,91 @@
+"""Request formats for the embedder, reranker and parser, as their model cards define them."""
+
+from __future__ import annotations
+
+from typing import Any
+
+# From the embedding checkpoint's config_sentence_transformers.json.
+EMBED_PREFIXES = {"query": "query: ", "passage": "passage: "}
+# The same checkpoint's names for those two prefixes in /v2/embed's ``input_type``.
+EMBED_INPUT_TYPES = {"query": "query", "passage": "document"}
+
+PARSE_PROMPT = "</s><s><predict_bbox><predict_classes><output_markdown><predict_text_in_pic>"
+PARSE_TEXT_PROMPT = "</s><s><no_bbox><no_classes><output_plain><predict_text_in_pic>"
+PARSE_MAX_TOKENS = 8744
+# The model card suggests 1.1 against looping, which can drop lines that repeat on a page; 1.0 does
+# not. vLLM applies the penalty to the output tokens.
+PARSE_REPETITION_PENALTY = 1.0
+
+_ZWNJ = "\u200c"
+
+
+def escape_markers(text: str) -> str:
+    """Stop user text from being tokenized as control tokens, as the model templates do."""
+    return text.replace("[", "[" + _ZWNJ).replace("<", "<" + _ZWNJ)
+
+
+def embed_input(text: str, kind: str) -> str:
+    """The string to send as ``/v1/embeddings`` ``input`` for a ``query`` or ``passage``."""
+    return EMBED_PREFIXES[kind] + escape_markers(text)
+
+
+def embed_payload(model: str, inputs: list[str]) -> dict[str, Any]:
+    return {"model": model, "input": inputs, "add_special_tokens": False}
+
+
+def v2_embed_payload(model: str, texts: list[str], kind: str) -> dict[str, Any]:
+    return {
+        "model": model,
+        "input_type": EMBED_INPUT_TYPES[kind],
+        "inputs": [{"content": [{"type": "text", "text": t}]} for t in texts],
+        "embedding_types": ["float"],
+    }
+
+
+def pair_messages(query: str, document: str) -> list[dict[str, Any]]:
+    return [
+        {"role": "query", "content": [{"type": "text", "text": query}]},
+        {"role": "document", "content": [{"type": "text", "text": document}]},
+    ]
+
+
+def classify_payload(model: str, query: str, document: str) -> dict[str, Any]:
+    """One pair; the server renders it with its ``--chat-template``."""
+    return {
+        "model": model,
+        "messages": pair_messages(query, document),
+        "add_special_tokens": False,
+        "use_activation": False,
+    }
+
+
+def classify_batch_payload(model: str, prompts: list[str]) -> dict[str, Any]:
+    """Several pairs already rendered with the model's template; same flags as a single pair."""
+    return {"model": model, "input": prompts, "add_special_tokens": False, "use_activation": False}
+
+
+def parse_payload(
+    model: str,
+    data_url: str,
+    max_tokens: int = PARSE_MAX_TOKENS,
+    prompt: str = PARSE_PROMPT,
+    repetition_penalty: float = PARSE_REPETITION_PENALTY,
+) -> dict[str, Any]:
+    """The parser takes a control-token task prompt, placed before the image."""
+    return {
+        "model": model,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": data_url}},
+                ],
+            }
+        ],
+        "max_tokens": max_tokens,
+        "temperature": 0,
+        "top_k": 1,
+        "repetition_penalty": repetition_penalty,
+        "skip_special_tokens": False,
+    }

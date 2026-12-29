@@ -97,7 +97,7 @@ def run(args: argparse.Namespace, catalogue: Catalogue, launcher: Launcher) -> N
         width = max(len(name) for name in catalogue.models)
         for name, entry in catalogue.models.items():
             port = f"{entry.port}" if entry.port else "-"
-            print(f"{name:{width}}  {entry.role:6}  {port:5}  {entry.description}")
+            print(f"{name:{width}}  {entry.role:8}  {port:5}  {entry.description}")
     elif args.command == "status":
         print("\n".join(launcher.status()))
     elif args.command == "check":

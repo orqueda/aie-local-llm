@@ -3,9 +3,9 @@
 This walks through serving [`nvidia/Nemotron-3.5-Embed-8B-BF16`](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16)
 through vLLM as a standalone embedding service, and requesting a vector from it directly.
 
-Unlike Tutorial 1's chat model, this one isn't called by this repo's gateway at all — `docker/nemotron-embed/run.sh`
-just hosts the model on its own port (`127.0.0.1:8010`) with the standard OpenAI-compatible `/v1/embeddings`
-endpoint. Any application that needs embeddings calls that endpoint directly; this repo only runs the container.
+`docker/nemotron-embed/run.sh` hosts the model on its own port (`127.0.0.1:8010`) with the standard
+OpenAI-compatible `/v1/embeddings` endpoint. This tutorial calls that endpoint directly, to show what the model
+expects. Through [the gateway](gateway.md#embeddings), `input_type` adds that format for you.
 
 ## 0. Prerequisites
 
