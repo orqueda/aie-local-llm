@@ -1,0 +1,62 @@
+# Where the gateway's traces and metrics go. No model runs here.
+#
+#   docker compose -f docker/observability/compose.yml up -d
+#   docker compose -f docker/observability/compose.yml down
+#
+# Every port is on 127.0.0.1. Prometheus and Grafana use the host's network, so that Prometheus can reach
+# a gateway and model servers that listen on loopback only; they are told to listen there too.
+# The project's name keeps these containers out of docker/stop.sh, which stops models.
+name: aie-observability
+
+services:
+  phoenix:
+    image: arizephoenix/phoenix:23.4.0@sha256:0c984da94a6a911261c0fd644119c942f2174c07edc93a905b30131daf9a6ee8
+    ports:
+      - "127.0.0.1:${PHOENIX_PORT:-6006}:6006"
+    environment:
+      # Inside a container Phoenix would otherwise require a login and an API key for traces.
+      PHOENIX_ENABLE_AUTH: "false"
+      PHOENIX_TELEMETRY_ENABLED: "false"
+      PHOENIX_ALLOW_EXTERNAL_RESOURCES: "false"
+      PHOENIX_WORKING_DIR: /data
+    volumes:
+      - phoenix-data:/data
+
+  prometheus:
+    image: prom/prometheus:v3.4.1@sha256:9abc6cf6aea7710d163dbb28d8eeb7dc5baef01e38fa4cd146a406dd9f07f70d
+    network_mode: host
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.listen-address=127.0.0.1:${PROMETHEUS_PORT:-9090}
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+
+  grafana:
+    image: grafana/grafana:12.0.2@sha256:b5b59bfc7561634c2d7b136c4543d702ebcc94a3da477f21ff26f89ffd4214fa
+    network_mode: host
+    environment:
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_SERVER_HTTP_PORT: "${GRAFANA_PORT:-3001}"
+      # Read-only dashboards without an account: there is no login and no password to set.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      # Nothing sent out, nothing downloaded at start.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_UNIFIED_ALERTING_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/gateway.json
+      PROMETHEUS_URL: "http://127.0.0.1:${PROMETHEUS_PORT:-9090}"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+volumes:
+  phoenix-data:
+  prometheus-data:

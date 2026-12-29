@@ -9,6 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
+from app.api.forward import record_of
 from app.services.errors import GatewayError
 
 logger = logging.getLogger(__name__)
@@ -39,11 +40,13 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         message = _describe(exc.errors())
         logger.warning("Validation error on %s: %s", request.url.path, message)
+        record_of(request).failed("invalid_request_error")
         return error_response(400, message)
 
     @app.exception_handler(GatewayError)
     async def _gateway_error(request: Request, exc: GatewayError) -> JSONResponse:
         logger.warning("%s on %s: %s", type(exc).__name__, request.url.path, exc.message)
+        record_of(request).failed(exc.code or exc.type)
         return error_response(exc.status_code, exc.message, exc.type, exc.code, exc.param)
 
     @app.exception_handler(HTTPException)

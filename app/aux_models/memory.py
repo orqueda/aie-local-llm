@@ -44,9 +44,15 @@ def parse_gpu_memory(output: str) -> tuple[tuple[float, float], ...]:
     return tuple(gpus)
 
 
-def read_memory() -> HostMemory:
+def read_host_memory() -> tuple[float, float]:
+    """GiB of host memory available and installed."""
     fields = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
     available, total = (int(fields[k].split()[0]) / 2**20 for k in ("MemAvailable", "MemTotal"))
+    return available, total
+
+
+def read_memory() -> HostMemory:
+    available, total = read_host_memory()
     query = ["nvidia-smi", "--query-gpu=memory.free,memory.total", "--format=csv,noheader,nounits"]
     try:
         proc = subprocess.run(query, capture_output=True, text=True, timeout=30, check=False)

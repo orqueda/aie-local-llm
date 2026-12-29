@@ -34,7 +34,7 @@ win over the entry's.
 
 ## Endpoints
 
-Each is also served without `/v1`.
+Each is also served without `/v1`; `/metrics` and `/health` have no `/v1` form.
 
 | Endpoint | Models | What the gateway does |
 |:--|:--|:--|
@@ -48,6 +48,7 @@ Each is also served without `/v1`.
 | `GET /v1/model/info` | all | entry, model, runtime, status and planned memory |
 | `GET /health`, `/health/{role}` | all | the running models; a role with none is a 503 |
 | `GET /health/liveliness`, `/health/readiness` | - | the process answers; its configuration is loaded |
+| `GET /metrics` | - | Prometheus metrics (not under `/v1`) |
 
 Where the gateway passes a request on, every field reaches the server, including tools, `response_format`,
 `reasoning_effort`, `chat_template_kwargs` and image input, and the server's answer comes back unchanged.
@@ -166,6 +167,12 @@ nothing is retried once a stream has started. `gateway.timeout_seconds` (600) is
 Responses carry `x-request-id` (yours, if you send one), `x-gateway-model` (the entry that served),
 `x-gateway-model-api-base`, `x-gateway-response-duration-ms` (to the first byte) and
 `x-gateway-attempted-fallbacks` (always 0: there is no fallback to another model).
+
+## Traces and metrics
+
+The gateway counts and times every request to a model on `/metrics`, and exports a trace span for each when
+an OTLP endpoint is configured. Prompts and answers are left out of traces unless asked for. See
+[Traces and metrics](observability.md).
 
 ## Access
 

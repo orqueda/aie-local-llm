@@ -24,7 +24,7 @@ _TOKENS = re.compile(r"<(?:x|y)_[\d.]+>|<class_[^<>]*>|</?s>|<pad>|<tbc>")
 _BLANK_LINES = re.compile(r"\n{3,}")
 
 
-def _media_type(image: bytes) -> str:
+def media_type(image: bytes) -> str:
     if image.startswith(b"%PDF"):
         raise BadRequest("PDF files are not supported; send one page as an image.", param="file")
     if image[:4] == b"RIFF" and image[8:12] == b"WEBP":
@@ -58,7 +58,7 @@ def request_body(
 ) -> dict[str, Any]:
     if len(image) > max_bytes:
         raise BadRequest("The image is too large.", status_code=413, param="file")
-    data_url = f"data:{_media_type(image)};base64,{base64.b64encode(image).decode()}"
+    data_url = f"data:{media_type(image)};base64,{base64.b64encode(image).decode()}"
     prompt = formats.PARSE_TEXT_PROMPT if output_format == "text" else formats.PARSE_PROMPT
     body = formats.parse_payload(model, data_url, prompt=prompt)
     # The entry's defaults win over the built-in sampling settings, not over the request itself.

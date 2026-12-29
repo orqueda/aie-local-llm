@@ -43,6 +43,9 @@ client = OpenAI(base_url="http://<this-host>:9100/v1", api_key="not-needed")
 - **Gateway** (`app/`): FastAPI app. It looks up the request's `model` (an alias, a catalogue name or a model
   id), forwards the request to that model's server, and reports what is running. See
   [The gateway](docs/gateway.md).
+- **Traces and metrics** (optional): the gateway exports OpenTelemetry spans and serves Prometheus
+  metrics; `docker/observability/` runs a trace viewer, Prometheus and Grafana. See
+  [Traces and metrics](docs/observability.md).
 - **UI** (`ui/`): a small Streamlit app for manually testing chat and decision models.
 
 ## Running models

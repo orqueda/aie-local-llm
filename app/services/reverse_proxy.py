@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from typing import Any
 
 import anyio
@@ -124,11 +124,15 @@ class Proxy:
         return data, response.content
 
 
+def event_data(event: bytes) -> bytes:
+    """What a server-sent event carries in its ``data`` lines."""
+    lines = (line[5:].strip() for line in event.splitlines() if line.startswith(b"data:"))
+    return b"".join(lines).strip()
+
+
 def _usage_only(event: bytes) -> bool:
     """Whether a server-sent event carries the token counts and no choice."""
-    data = b"".join(
-        line[5:].strip() for line in event.splitlines() if line.startswith(b"data:")
-    ).strip()
+    data = event_data(event)
     if b'"usage"' not in data:
         return False
     try:
@@ -138,28 +142,42 @@ def _usage_only(event: bytes) -> bool:
     return isinstance(chunk, dict) and bool(chunk.get("usage")) and not chunk.get("choices")
 
 
-async def relay(response: httpx.Response, *, drop_usage: bool) -> AsyncIterator[bytes]:
+async def relay(
+    response: httpx.Response,
+    *,
+    drop_usage: bool,
+    observe: Callable[[bytes], None] | None = None,
+) -> AsyncIterator[bytes]:
     """The server's event stream, closing it when the client stops reading.
 
-    ``drop_usage`` removes the usage-only chunk that the client did not ask for.
+    ``drop_usage`` removes the usage-only chunk that the client did not ask for. ``observe`` sees
+    every event, dropped ones included.
     """
     buffer = b""
     try:
         async for chunk in response.aiter_bytes():
-            if not drop_usage:
-                yield chunk
-                continue
             buffer += chunk
+            events = []
             while end := _EVENT_END.search(buffer):
                 event, buffer = buffer[: end.end()], buffer[end.end() :]
+                events.append(event)
+                if observe:
+                    observe(event)
+            if not drop_usage:
+                yield chunk  # as the server cut it
+                continue
+            for event in events:
                 if not _usage_only(event):
                     yield event
-        if buffer:
+        if drop_usage and buffer:
             yield buffer
     except httpx.HTTPError as exc:
         logger.error("Stream from %s broke off: %r", response.url, exc)
         error = {"error": {"message": "The model server failed.", "type": "api_error"}}
-        yield f"data: {json.dumps(error)}\n\n".encode()
+        event = f"data: {json.dumps(error)}\n\n".encode()
+        if observe:
+            observe(event)
+        yield event
     finally:
         # A client that left cancels this task; the upstream request must still be closed.
         with anyio.CancelScope(shield=True):

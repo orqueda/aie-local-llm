@@ -37,24 +37,24 @@ async def _limited(request: Request, max_bytes: int) -> Request:
     return Request(request.scope, replay)
 
 
-async def _from_form(request: Request) -> tuple[ParseOptions, bytes]:
+async def _from_form(request: Request) -> tuple[ParseOptions, bytes, str | None]:
     async with request.form() as form:
         fields = {key: value for key, value in form.items() if isinstance(value, str)}
         options = ParseOptions.model_validate(fields)
         upload = form.get("file")
         if not isinstance(upload, UploadFile):
             raise BadRequest("Send the image as the form field 'file'.", param="file")
-        return options, await upload.read()
+        return options, await upload.read(), upload.filename
 
 
-async def _from_json(request: Request) -> tuple[ParseOptions, bytes]:
+async def _from_json(request: Request) -> tuple[ParseOptions, bytes, str | None]:
     payload = ParseRequest.model_validate_json(await request.body())
     if payload.image_base64 is not None:
-        return payload, parse.decode_base64(payload.image_base64, "image_base64")
+        return payload, parse.decode_base64(payload.image_base64, "image_base64"), None
     if payload.url is not None:
-        return payload, parse.from_url(payload.url, "url")
+        return payload, parse.from_url(payload.url, "url"), None
     assert payload.document is not None  # the model requires one of the three
-    return payload, parse.from_url(payload.document.url, "document")
+    return payload, parse.from_url(payload.document.url, "document"), None
 
 
 @router.post("/parse", response_model=ParseResponse)
@@ -70,7 +70,7 @@ async def parse_image(
     body = await _limited(request, max_image * 4 // 3 + 65536)
     multipart = request.headers.get("content-type", "").startswith("multipart/form-data")
     try:
-        options, image = await (_from_form if multipart else _from_json)(body)
+        options, image, filename = await (_from_form if multipart else _from_json)(body)
     except ValidationError as exc:
         raise RequestValidationError(exc.errors()) from exc
 
@@ -79,8 +79,14 @@ async def parse_image(
     upstream = parse.request_body(
         model, image, options.output_format, resolved.default_params, max_image
     )
+    record = forward.record_of(request)
+    record.set({"parse.file.type": parse.media_type(image), "parse.file.size": len(image)})
+    if filename:
+        record.set({"parse.file.name": filename[:256]})
     data, _ = await proxy.json(f"{resolved.model.url}/chat/completions", upstream)
+    record.usage(data.get("usage"))
     text, finish_reason = parse.page(data)
+    record.content("output", text)
     return ParseResponse(
         model=model,
         pages=[Page(index=0, markdown=text, finish_reason=finish_reason)],

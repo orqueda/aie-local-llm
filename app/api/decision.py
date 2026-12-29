@@ -20,4 +20,6 @@ async def system_one(
 ) -> Response:
     resolved = await forward.resolve(request, registry, payload.model, ("decision",))
     body = forward.outgoing(payload, resolved)
-    return await forward.send(proxy, f"{resolved.model.url}/systemone", body, "answers")
+    record = forward.record_of(request)
+    record.content("input", body)
+    return await forward.send(proxy, f"{resolved.model.url}/systemone", body, "answers", record)

@@ -18,6 +18,9 @@ from app.services.reverse_proxy import Proxy
 
 for _key in ("OPENAI_API_KEY", "VLLM_API_KEY", "AIE_LOCAL_LLM_API_KEY", "GATEWAY_API_KEY"):
     os.environ.pop(_key, None)
+# Tests export no traces, whatever the environment asks for.
+for _key in [k for k in os.environ if k.startswith("OTEL_") or k == "GATEWAY_TRACE_CONTENT"]:
+    del os.environ[_key]
 
 _IMAGE = "example/server@sha256:" + "0" * 64
 

@@ -28,8 +28,10 @@ async def chat_completions(
 ) -> Response:
     resolved = await forward.resolve(request, registry, payload.model, CHAT_ROLES)
     body = forward.outgoing(payload, resolved)
+    record = forward.record_of(request)
+    record.content("input", body)
     url = f"{resolved.model.url}/chat/completions"
-    return await forward.send(proxy, url, body, "choices", streamable=True)
+    return await forward.send(proxy, url, body, "choices", record, streamable=True)
 
 
 @router.post("/completions", response_model=None)
@@ -41,8 +43,10 @@ async def completions(
 ) -> Response:
     resolved = await forward.resolve(request, registry, payload.model, ("chat",))
     body = forward.outgoing(payload, resolved)
+    record = forward.record_of(request)
+    record.content("input", body)
     url = f"{resolved.model.url}/completions"
-    return await forward.send(proxy, url, body, "choices", streamable=True)
+    return await forward.send(proxy, url, body, "choices", record, streamable=True)
 
 
 def _formatted(body: dict[str, Any], input_format: str | None) -> dict[str, Any]:
@@ -75,5 +79,8 @@ async def embeddings(
     proxy: Proxy = Depends(get_proxy),
 ) -> Response:
     resolved = await forward.resolve(request, registry, payload.model, ("embed",))
-    body = _formatted(forward.outgoing(payload, resolved), resolved.model.input_format)
-    return await forward.send(proxy, f"{resolved.model.url}/embeddings", body, "data")
+    body = forward.outgoing(payload, resolved)
+    record = forward.record_of(request)
+    record.content("input", body)
+    body = _formatted(body, resolved.model.input_format)
+    return await forward.send(proxy, f"{resolved.model.url}/embeddings", body, "data", record)

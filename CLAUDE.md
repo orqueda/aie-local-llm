@@ -25,6 +25,7 @@ uv run streamlit run ui/app.py --server.address 127.0.0.1 --server.port 8502
 uv run python -m app.aux_models up NAME   # start a model if it fits (list, check, status, down)
 bash docker/vllm/run.sh                   # or docker/sglang/run.sh, docker/vllm-lmcache/run.sh
 bash docker/stop.sh                       # stop every running model
+docker compose -f docker/observability/compose.yml up -d   # trace viewer, Prometheus, Grafana (docs/observability.md)
 ```
 
 Contract (API) tests live apart from unit tests and are run separately. Tests must not need a GPU, a running engine, or network access; fake the engine client.

@@ -29,7 +29,12 @@ async def rerank_documents(
     """Text documents, best first."""
     resolved = await forward.resolve(request, registry, payload.model, ("rerank",))
     texts = [d if isinstance(d, str) else d.text for d in payload.documents]
+    record = forward.record_of(request)
+    record.set({"gateway.documents": len(texts), "reranker.top_k": payload.top_n or len(texts)})
+    record.content("input", {"query": payload.query, "documents": texts})
     ranked, tokens = await rerank.score(proxy, resolved.model, payload.query, texts)
+    record.usage({"prompt_tokens": tokens})
+    record.content("output", [{"index": i, "relevance_score": s} for i, s in ranked])
     return RerankResponse(
         id=f"rerank-{uuid.uuid4().hex}",
         results=[
