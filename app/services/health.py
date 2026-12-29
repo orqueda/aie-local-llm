@@ -43,6 +43,10 @@ class Prober:
                 now = self._clock()
                 self._seen[url] = (now, self._get(url))
 
+    def note(self, url: str, up: bool) -> None:
+        """Record what is known without asking: a server just started or stopped."""
+        self._seen[url] = (self._clock(), up)
+
     def alive(self, urls: Sequence[str]) -> list[bool]:
         """Whether each URL answers; stale ones are probed together."""
         stale = list({u for u in urls if self._stale(u)})

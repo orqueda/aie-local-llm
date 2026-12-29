@@ -16,9 +16,11 @@ class GatewayError(Exception):
         type: str | None = None,
         code: str | None = None,
         param: str | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.message = message
+        self.headers = headers
         self.param = param
         self.status_code = status_code or self.status_code
         self.type = type or self.type
@@ -51,7 +53,27 @@ class UpstreamFailed(GatewayError):
         super().__init__(message)
 
 
+class ModelStarting(GatewayError):
+    """Still loading when the request had waited long enough."""
+
+    status_code = 503
+    type = "service_unavailable_error"
+    code = "model_starting"
+
+
+class CannotStart(GatewayError):
+    """A model that was to be started on request was not."""
+
+    status_code = 503
+    type = "service_unavailable_error"
+    code = "model_start_failed"
+
+
 class UpstreamRejected(GatewayError):
     """The model server refused the request; its status and reason are passed on."""
 
     type = "invalid_request_error"
+
+
+class UpstreamTimedOut(UpstreamFailed):
+    """The server was reached and stayed silent: asking another would double the wait."""

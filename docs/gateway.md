@@ -1,8 +1,8 @@
 # The gateway: one address for every model
 
 The gateway (`app/`) serves chat, typed decisions, embeddings, reranking and document parsing from one
-OpenAI-compatible address. It runs no model itself, and it does not start or stop any: start models with the
-launcher, and the gateway finds the ones that answer.
+OpenAI-compatible address. It runs no model itself: start models with the launcher, and the gateway finds the
+ones that answer. It can also [start a model for a request](#starting-on-request), if the model allows it.
 
 ```bash
 uv sync
@@ -151,6 +151,54 @@ curl http://127.0.0.1:9100/v1/systemone -H "Content-Type: application/json" -d '
 - The first start needs access to Hugging Face. Below about 10.82 GiB of GPU memory the server still starts
   but accepts shorter questions only.
 
+## Starting on request
+
+A request for a model that is not running gets a 503 that says what the model needs, how much memory is free and
+the command that starts it. The gateway starts it instead when the entry has `auto_start: true` in
+`config/models.yaml` **and** either the request asks (`X-Auto-Start: true`, or `?auto_start=true`) or
+`gateway.auto_start` is on. The catalogue ships with the switch off and `auto_start` on `embed-8b` only.
+
+```bash
+curl http://127.0.0.1:9100/v1/embeddings -H "Content-Type: application/json" -H "X-Auto-Start: true" \
+  -d '{"model": "embed-default", "input": ["How long is the warranty?"]}'
+```
+
+- **One start per model.** Requests that arrive while it loads wait for it. After
+  `gateway.startup_timeout_seconds` (600) they get a 503 with `Retry-After`; the load goes on.
+- **The launcher does the start**, with its memory check and queue. The catalogue's settings apply; the
+  variables that change a start by hand (`NEMOTRON_EMBED_PORT` and the like) do not.
+- **Nothing is downloaded.** The image and every file must already be on the machine, and the server runs
+  without access to Hugging Face. Start a new model by hand once first. The decision model needs that one
+  start: `hf download` alone is not enough for it.
+- After a start fails, requests get the same answer for a minute. The gateway's log says why it failed.
+
+**Making room.** If the model does not fit, the gateway stops the models that have been unused longest, but only
+ones that all of these hold for:
+
+- the gateway started it (never a container started by hand, or another program's), and it has `auto_start`;
+- it has not been used for `gateway.idle_eviction_seconds` (900), counted from the gateway's own start for
+  models it finds running;
+- no request is in flight through the gateway, and the server's `/metrics` reports none running or waiting.
+
+Nothing is stopped unless that makes enough room. A server whose `/metrics` has no request counts (llama.cpp,
+or SGLang without `--enable-metrics`) is never stopped. A client that calls a model's own port is seen only
+while one of its requests is running.
+
+## Fallbacks
+
+A chat or embedding entry can name others to answer in its place, tried in order:
+
+```yaml
+models:
+  my-model:
+    fallbacks: [other-model]
+```
+
+They are used when the model is not running and cannot be started, or when it fails with a connection error or a
+5xx before the first byte of its answer. Not after a 4xx or a timeout, and not once a stream has begun. Only
+fallbacks that are already running are used. Embedding entries must both declare the same `vector_space`:
+vectors from different models must not be mixed. No fallback is configured by default.
+
 ## Errors and headers
 
 Errors have the OpenAI shape, `{"error": {"message", "type", "param", "code"}}`:
@@ -160,8 +208,16 @@ Errors have the OpenAI shape, `{"error": {"message", "type", "param", "code"}}`:
 | 400 | a bad request, or a model that does not serve this endpoint |
 | 401 | a missing or wrong key |
 | 404 | no such model |
-| 503 | the model is not running; the message has the command that starts it |
+| 503 | the model is not there: see the codes below |
 | 502 | the model server could not be reached or failed; see `docker logs` |
+
+| 503 `code` | Meaning |
+|:--|:--|
+| `model_not_running` | not running; the message has the command that starts it |
+| `model_starting` | still loading; try again after `Retry-After` seconds |
+| `insufficient_memory` | does not fit, and no idle model may be stopped to make room |
+| `model_not_available` | something would have to be downloaded first |
+| `model_start_failed` | the start failed; see the gateway's log |
 
 A server's own refusal (a prompt that is too long, say) keeps its status and message. A server that was not
 reached, or answered with a temporary error, is tried three times; a slow answer is not asked for again, and
@@ -169,7 +225,7 @@ nothing is retried once a stream has started. `gateway.timeout_seconds` (600) is
 
 Responses carry `x-request-id` (yours, if you send one), `x-gateway-model` (the entry that served),
 `x-gateway-model-api-base`, `x-gateway-response-duration-ms` (to the first byte) and
-`x-gateway-attempted-fallbacks` (always 0: there is no fallback to another model).
+`x-gateway-attempted-fallbacks` (how many fallbacks were tried).
 
 ## Traces and metrics
 
@@ -182,3 +238,8 @@ an OTLP endpoint is configured. Prompts and answers are left out of traces unles
 The gateway listens on `127.0.0.1` (`gateway.host`); keep it there on a shared network. To require a key,
 set `GATEWAY_API_KEY` in `.env` and send `Authorization: Bearer <key>`. It then protects every endpoint
 except the liveliness and readiness checks. The model servers' own ports have no key.
+
+**Set a key before adding `auto_start` to more models or turning `gateway.auto_start` on.** Without one, any
+program on this machine can make the gateway start and stop models. A web page open in a browser here cannot
+send the JSON the other endpoints take, but it can post to the parse endpoint, and so could start a parser
+that has `auto_start`.

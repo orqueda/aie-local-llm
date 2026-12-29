@@ -55,7 +55,7 @@ class GatewayMiddleware:
                 out["x-request-id"] = request_id
                 duration = (time.monotonic() - started) * 1000
                 out["x-gateway-response-duration-ms"] = f"{duration:.1f}"
-                out["x-gateway-attempted-fallbacks"] = "0"
+                out["x-gateway-attempted-fallbacks"] = str(state.get("fallbacks", 0))
                 if model := state.get("model"):
                     out["x-gateway-model"] = model.name
                     out["x-gateway-model-api-base"] = model.url
@@ -79,6 +79,8 @@ class GatewayMiddleware:
             raise
         finally:
             # Reached after the last chunk, and when a client leaves part way through.
+            for release in state.get("releases", ()):
+                release()  # the model is no longer in use
             telemetry.finish(
                 record,
                 status or 499,  # nothing was sent: the client left first

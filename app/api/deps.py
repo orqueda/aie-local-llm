@@ -3,6 +3,7 @@ from functools import lru_cache
 from fastapi import Request
 
 from app.core.catalogue import Gateway, get_catalogue
+from app.services.lifecycle import Lifecycle
 from app.services.registry import Registry
 from app.services.reverse_proxy import Proxy
 
@@ -16,6 +17,11 @@ def get_proxy(request: Request) -> Proxy:
     """The one proxy of the running application, made at startup."""
     proxy: Proxy = request.app.state.proxy
     return proxy
+
+
+def get_lifecycle(request: Request) -> Lifecycle:
+    lifecycle: Lifecycle = request.app.state.lifecycle
+    return lifecycle
 
 
 def get_settings() -> Gateway:

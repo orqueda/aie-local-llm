@@ -39,10 +39,10 @@ client = OpenAI(base_url="http://<this-host>:9100/v1", api_key="not-needed")
 - **Launcher** (`app/aux_models/`): starts, checks and stops the model containers. Any mix of models may
   run at once, as long as it fits in memory.
 - **Engines**: vLLM, SGLang, LMCache-accelerated vLLM and llama.cpp each run as their own Docker container.
-  This app never runs GPU inference in-process — it's purely an HTTP client to the engines.
+  This app never runs GPU inference in-process — it talks to the engines over HTTP.
 - **Gateway** (`app/`): FastAPI app. It looks up the request's `model` (an alias, a catalogue name or a model
-  id), forwards the request to that model's server, and reports what is running. See
-  [The gateway](docs/gateway.md).
+  id), forwards the request to that model's server, and reports what is running. A request can have a stopped
+  model started for it, where the model allows it. See [The gateway](docs/gateway.md).
 - **Traces and metrics** (optional): the gateway exports OpenTelemetry spans and serves Prometheus
   metrics; `docker/observability/` runs a trace viewer, Prometheus and Grafana. See
   [Traces and metrics](docs/observability.md).
@@ -239,7 +239,8 @@ curl -X POST http://127.0.0.1:9100/v1/chat/completions \
   -d '{"model": "chat-main", "messages": [{"role": "user", "content": "hi"}]}'
 ```
 
-A model that is in the catalogue but not running gets a 503 that names the command to start it.
+A model that is in the catalogue but not running gets a 503 that names the command to start it, or is
+[started on request](docs/gateway.md#starting-on-request) if its entry allows that.
 [The gateway](docs/gateway.md) lists every endpoint, the aliases, errors and the optional API key. To route
 to a server run elsewhere, add an entry with `base_url` and no runtime.
 

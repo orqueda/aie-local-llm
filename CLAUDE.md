@@ -1,6 +1,6 @@
 # aie-local-llm
 
-Serve open-weight models locally on an NVIDIA DGX Spark (aarch64, unified GPU/CPU memory) and expose them through a single OpenAI-compatible endpoint. Inference engines (vLLM, SGLang, LMCache-accelerated vLLM) each run in their own container. The FastAPI gateway in `app/` is only an HTTP client to the running engines: one OpenAI-compatible address for chat, decision, embedding, reranking and document-parsing models, each in its own container with its own port. Each request goes to one model — this repo only hosts them, it doesn't orchestrate retrieval or any other pipeline across them.
+Serve open-weight models locally on an NVIDIA DGX Spark (aarch64, unified GPU/CPU memory) and expose them through a single OpenAI-compatible endpoint. Inference engines (vLLM, SGLang, LMCache-accelerated vLLM) each run in their own container. The FastAPI gateway in `app/` runs no engine: it is an HTTP client to them (and, when a request asks and the model allows it, starts them through the launcher): one OpenAI-compatible address for chat, decision, embedding, reranking and document-parsing models, each in its own container with its own port. Each request goes to one model — this repo only hosts them, it doesn't orchestrate retrieval or any other pipeline across them.
 
 > **This file is public.** Keep it free of roadmap, customer, employer, and internal design details.
 

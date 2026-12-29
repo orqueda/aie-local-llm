@@ -1,4 +1,6 @@
 import asyncio
+import logging
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -6,20 +8,39 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 
 from app.api import decision, health, metrics, models, openai_compat, parse, rerank
+from app.api.deps import get_registry
 from app.api.errors import register_exception_handlers
 from app.api.middleware import GatewayMiddleware
+from app.aux_models.launcher import Launcher
 from app.core.catalogue import get_catalogue
 from app.core.config import REPO_ROOT
 from app.services.host_metrics import MemoryMetrics
+from app.services.lifecycle import STARTED_BY, Lifecycle
 from app.services.reverse_proxy import Proxy, new_client
 from app.services.telemetry import Telemetry
 
 load_dotenv(REPO_ROOT / ".env")
 
+logger = logging.getLogger("uvicorn.error")  # the log the server prints
+
+
+def _lifecycle() -> Lifecycle:
+    """Starts and stops models through a launcher that may not download anything."""
+    catalogue = get_catalogue()
+    launcher = Launcher(
+        os.environ.get("NEMOTRON_CACHE_DIR") or catalogue.cache_dir,
+        reserve_gib=catalogue.memory.reserve_gib,
+        echo=logger.info,
+        offline=True,
+        started_by=STARTED_BY,
+    )
+    return Lifecycle(catalogue, launcher, note=get_registry().note)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_catalogue().gateway
+    app.state.lifecycle = _lifecycle()
     async with new_client(
         timeout_s=settings.timeout_seconds, max_connections=settings.max_connections
     ) as client:
@@ -33,6 +54,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             yield
         finally:
             sampling.cancel()
+            app.state.lifecycle.close()
             app.state.telemetry = unconfigured
             await asyncio.to_thread(telemetry.shutdown)
 
@@ -54,6 +76,8 @@ app = FastAPI(
 
 # Replaced at startup with one that reads the environment; this one exports nothing.
 app.state.telemetry = Telemetry()
+# Replaced at startup; this one starts no model.
+app.state.lifecycle = Lifecycle()
 app.add_middleware(GatewayMiddleware)
 register_exception_handlers(app)
 

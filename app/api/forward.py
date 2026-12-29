@@ -1,6 +1,6 @@
 """Resolve a request's model, fill in its default parameters and send it on."""
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from fastapi import Request, Response
@@ -9,8 +9,14 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from app.services.errors import UpstreamFailed
-from app.services.registry import Registry, Resolved
+from app.services.errors import (
+    GatewayError,
+    ModelNotRunning,
+    UpstreamFailed,
+    UpstreamTimedOut,
+)
+from app.services.lifecycle import Lifecycle
+from app.services.registry import Model, Registry, Resolved
 from app.services.reverse_proxy import Proxy, relay, with_defaults
 from app.services.telemetry import RequestRecord
 
@@ -21,17 +27,87 @@ def record_of(request: Request) -> RequestRecord:
     return record or RequestRecord()
 
 
-async def resolve(
-    request: Request, registry: Registry, requested: str, roles: Sequence[str]
-) -> Resolved:
-    """The server for a request, noted for the response headers and the telemetry."""
+def _asked_to_start(request: Request) -> bool:
+    given = request.headers.get("x-auto-start") or request.query_params.get("auto_start") or ""
+    return given.strip().lower() == "true"
+
+
+async def serve[T](
+    request: Request,
+    registry: Registry,
+    lifecycle: Lifecycle,
+    requested: str,
+    roles: Sequence[str],
+    attempt: Callable[[Resolved], Awaitable[T]],
+) -> T:
+    """Answer with the requested model: ``attempt`` sends the request to the server it is given.
+
+    A stopped model is started first if the entry and the request allow it. If it cannot answer,
+    its fallbacks that are running are tried in turn.
+    """
     record = record_of(request)
     record.requested(requested)
-    # Probing the server blocks, so it runs off the event loop.
-    resolved = await run_in_threadpool(registry.resolve, requested, roles)
-    request.state.model = resolved.model
-    record.served(resolved.model.name, resolved.model.model, resolved.model.role)
-    return resolved
+    named = registry.fitting(requested, roles)
+    releases: list[Callable[[], None]] = []
+    # Released by the middleware once the response, streamed ones included, has ended.
+    request.state.releases = releases
+
+    async def alive(models: Sequence[Model]) -> list[Model]:
+        # Probing a server blocks, so it runs off the event loop.
+        return await run_in_threadpool(registry.alive, models)
+
+    async def use(model: Model) -> T:
+        release = lifecycle.acquire(model.name)
+        if release is None:  # it is being stopped to make room
+            raise registry.not_running(requested, model)
+        releases.append(release)
+        request.state.model = model
+        record.served(model.name, model.model, model.role)
+        try:
+            return await attempt(registry.resolved(requested, model))
+        except GatewayError:
+            release()
+            raise
+
+    failure: GatewayError | None = None
+    running = [m for m in await alive(named) if not lifecycle.stopping(m.name)]
+    model = running[0] if running else None
+    if model is None:
+        asked = _asked_to_start(request)
+        startable = next((m for m in named if lifecycle.may_start(m.name, asked)), None)
+        if startable:
+            try:
+                await lifecycle.ensure(startable.name)
+                model = startable
+            except GatewayError as exc:
+                failure = exc
+    if model is not None:
+        try:
+            return await use(model)
+        except UpstreamTimedOut:
+            raise
+        except (UpstreamFailed, ModelNotRunning) as exc:
+            failure = exc
+
+    first = model or named[0]
+    tried = 0
+    for name in first.fallbacks:
+        fallback = registry.models[name]
+        if not await alive([fallback]):
+            continue
+        tried += 1
+        request.state.fallbacks = tried
+        record.set({"gateway.fallbacks": tried})
+        try:
+            return await use(fallback)
+        except UpstreamTimedOut:
+            raise
+        except (UpstreamFailed, ModelNotRunning) as exc:
+            failure = exc
+    if failure:
+        raise failure
+    note = await run_in_threadpool(lifecycle.memory_note, first.name)
+    raise registry.not_running(requested, first, note)
 
 
 def outgoing(payload: BaseModel, resolved: Resolved) -> dict[str, Any]:

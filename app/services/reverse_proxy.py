@@ -17,7 +17,12 @@ from typing import Any
 import anyio
 import httpx
 
-from app.services.errors import GatewayError, UpstreamFailed, UpstreamRejected
+from app.services.errors import (
+    GatewayError,
+    UpstreamFailed,
+    UpstreamRejected,
+    UpstreamTimedOut,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +112,9 @@ class Proxy:
                 logger.warning("Could not reach %s: %r", url, exc)
                 if last:
                     raise UpstreamFailed() from exc
+            except httpx.TimeoutException as exc:
+                logger.error("Request to %s timed out: %r", url, exc)
+                raise UpstreamTimedOut() from exc
             except httpx.HTTPError as exc:
                 logger.error("Request to %s failed: %r", url, exc)
                 raise UpstreamFailed() from exc

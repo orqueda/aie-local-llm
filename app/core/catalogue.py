@@ -61,6 +61,12 @@ class Gateway(_Strict):
     max_connections: int = Field(default=100, gt=0)
     max_upload_mb: float = Field(default=20, gt=0)
     """Largest image the parse endpoint accepts."""
+    auto_start: bool = False
+    """Start a stopped model for any request, not only one that asks."""
+    idle_eviction_seconds: float = Field(default=900, ge=0)
+    """How long a model must be unused before it may be stopped to make room."""
+    startup_timeout_seconds: float = Field(default=600, gt=0)
+    """How long a request waits for its model to load."""
 
 
 class Alias(_Strict):
@@ -103,6 +109,12 @@ class ModelEntry(_Strict):
     """Request fields the gateway adds when the caller does not send them."""
     input_format: Literal["nemotron"] | None = None
     """How the gateway formats embedding input that states its ``input_type``."""
+    auto_start: bool = False
+    """The gateway may start this model for a request, and stop it again to make room."""
+    fallbacks: list[str] = Field(default_factory=list)
+    """Entries that answer instead, in order, when this one cannot. Chat and embedding only."""
+    vector_space: str | None = None
+    """Embedding entries with the same value produce vectors that can be mixed."""
 
     @property
     def launchable(self) -> bool:
@@ -122,6 +134,8 @@ class ModelEntry(_Strict):
     @model_validator(mode="after")
     def _complete(self) -> Self:
         if not self.launchable:
+            if self.auto_start:
+                raise ValueError("auto_start is for a model this repository starts")
             if not self.base_url:
                 raise ValueError("an entry needs either a runtime or a base_url")
             return self
@@ -192,6 +206,26 @@ class Catalogue(_Strict):
                 raise ValueError(f"alias {name} hides a model of the same name")
             if alias.model not in self.models:
                 raise ValueError(f"alias {name} points at an unknown model: {alias.model}")
+        return self
+
+    @model_validator(mode="after")
+    def _fallbacks(self) -> Self:
+        for name, entry in self.models.items():
+            if not entry.fallbacks:
+                continue
+            if entry.role not in ("chat", "embed"):
+                raise ValueError(f"{name}: only chat and embedding models take fallbacks")
+            if len(set(entry.fallbacks)) < len(entry.fallbacks) or name in entry.fallbacks:
+                raise ValueError(f"{name}: a fallback is another model, listed once")
+            for other in entry.fallbacks:
+                target = self.models.get(other)
+                if target is None:
+                    raise ValueError(f"{name}: unknown fallback: {other}")
+                if target.role != entry.role:
+                    raise ValueError(f"{name}: fallback {other} has another role")
+                same = entry.vector_space and entry.vector_space == target.vector_space
+                if entry.role == "embed" and not same:
+                    raise ValueError(f"{name}: fallback {other} needs the same vector_space")
         return self
 
     def get(self, name: str) -> ModelEntry:

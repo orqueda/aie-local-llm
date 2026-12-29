@@ -6,12 +6,13 @@ from pydantic import ValidationError
 from starlette.datastructures import UploadFile
 
 from app.api import forward
-from app.api.deps import get_proxy, get_registry, get_settings
+from app.api.deps import get_lifecycle, get_proxy, get_registry, get_settings
 from app.core.catalogue import Gateway
 from app.schemas.parse import Page, ParseOptions, ParseRequest, ParseResponse, UsageInfo
 from app.services.adapters import parse
 from app.services.errors import BadRequest
-from app.services.registry import Registry
+from app.services.lifecycle import Lifecycle
+from app.services.registry import Registry, Resolved
 from app.services.reverse_proxy import Proxy
 
 router = APIRouter()
@@ -64,6 +65,7 @@ async def parse_image(
     registry: Registry = Depends(get_registry),
     proxy: Proxy = Depends(get_proxy),
     settings: Gateway = Depends(get_settings),
+    lifecycle: Lifecycle = Depends(get_lifecycle),
 ) -> ParseResponse:
     max_image = int(settings.max_upload_mb * 1024 * 1024)
     # Base64 in JSON is a third longer than the image.
@@ -74,21 +76,23 @@ async def parse_image(
     except ValidationError as exc:
         raise RequestValidationError(exc.errors()) from exc
 
-    resolved = await forward.resolve(request, registry, options.model, ("parse",))
-    model = resolved.model.model
-    upstream = parse.request_body(
-        model, image, options.output_format, resolved.default_params, max_image
-    )
-    record = forward.record_of(request)
-    record.set({"parse.file.type": parse.media_type(image), "parse.file.size": len(image)})
-    if filename:
-        record.set({"parse.file.name": filename[:256]})
-    data, _ = await proxy.json(f"{resolved.model.url}/chat/completions", upstream)
-    record.usage(data.get("usage"))
-    text, finish_reason = parse.page(data)
-    record.content("output", text)
-    return ParseResponse(
-        model=model,
-        pages=[Page(index=0, markdown=text, finish_reason=finish_reason)],
-        usage_info=UsageInfo(pages_processed=1),
-    )
+    async def attempt(resolved: Resolved) -> ParseResponse:
+        model = resolved.model.model
+        upstream = parse.request_body(
+            model, image, options.output_format, resolved.default_params, max_image
+        )
+        record = forward.record_of(request)
+        record.set({"parse.file.type": parse.media_type(image), "parse.file.size": len(image)})
+        if filename:
+            record.set({"parse.file.name": filename[:256]})
+        data, _ = await proxy.json(f"{resolved.model.url}/chat/completions", upstream)
+        record.usage(data.get("usage"))
+        text, finish_reason = parse.page(data)
+        record.content("output", text)
+        return ParseResponse(
+            model=model,
+            pages=[Page(index=0, markdown=text, finish_reason=finish_reason)],
+            usage_info=UsageInfo(pages_processed=1),
+        )
+
+    return await forward.serve(request, registry, lifecycle, options.model, ("parse",), attempt)

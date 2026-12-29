@@ -21,6 +21,7 @@ from app.aux_models.launcher import (
     NAME_LABEL,
     PORT_LABEL,
     ROLE_LABEL,
+    STARTED_LABEL,
     Launcher,
     LauncherError,
 )
@@ -101,7 +102,8 @@ class FakeDocker:
     def _row(name: str, labels: dict[str, str]) -> str:
         keys = (NAME_LABEL, MODEL_LABEL, ROLE_LABEL, PORT_LABEL, GPU_LABEL, HOST_LABEL)
         ports = f"127.0.0.1:{labels[PORT_LABEL]}->8000/tcp"
-        return "\t".join([name, *[labels[k] for k in keys], "running", ports]) + "\n"
+        row = [name, *[labels[k] for k in keys], "running", ports, labels.get(STARTED_LABEL, "")]
+        return "\t".join(row) + "\n"
 
     def server_calls(self) -> list[list[str]]:
         return [c for c in self.calls if c[:2] == ["run", "-d"]]
@@ -884,3 +886,87 @@ def test_stop_script_stops_the_project_containers(tmp_path: Path) -> None:
         capture_output=True,
     )
     assert log.read_text().split() == ["aie-local-llm-parse"]
+
+
+# --------------------------------------------------------------------------------------------
+# Starting without downloading
+# --------------------------------------------------------------------------------------------
+
+
+def offline(docker: FakeDocker, **kwargs: Any) -> Launcher:
+    return make_launcher(docker, offline=True, started_by="gateway", **kwargs)
+
+
+def fetched(docker: FakeDocker) -> list[list[str]]:
+    """Calls that would pull an image or download a model."""
+    return [
+        c
+        for c in docker.calls
+        if c[0] == "pull" or any("snapshot_download" in argument for argument in c)
+    ]
+
+
+def test_an_offline_start_cannot_reach_the_hub_or_a_registry(docker: FakeDocker) -> None:
+    embed = server("embed-8b")
+    cache_model(docker.home, "nvidia--Nemotron-3.5-Embed-8B-BF16", str(embed.revision))
+    offline(docker).up([embed])
+    (call,) = docker.server_calls()
+    assert flag(call, "--pull") == "never"
+    assert "HF_HUB_OFFLINE=1" in call
+    assert not fetched(docker)
+    (container,) = offline(docker).containers()
+    assert container.started_by == "gateway"
+
+
+def test_a_start_by_hand_is_not_marked_as_the_gateways(docker: FakeDocker) -> None:
+    make_launcher(docker).up([server("embed-8b")])
+    (call,) = docker.server_calls()
+    assert "--pull" not in call and "HF_HUB_OFFLINE=1" not in call
+    assert make_launcher(docker).containers()[0].started_by == ""
+
+
+@pytest.mark.parametrize(
+    ("name", "arrange", "reason"),
+    [
+        ("embed-8b", "no image", "image is not on this machine"),
+        ("embed-8b", "no model", "weights are not all in the cache"),
+        ("embed-8b", "a shard short", "weights are not all in the cache"),
+        ("parse", "no draft", "draft model is not in the cache"),
+        ("gpt-oss-120b", "no file", "a file it needs"),
+        ("qwen3.8-27b-gguf", "nothing", "model file is not in the cache"),
+    ],
+)
+def test_nothing_is_downloaded_for_an_offline_start(
+    docker: FakeDocker, name: str, arrange: str, reason: str
+) -> None:
+    wanted = server(name)
+    repo = wanted.model.replace("/", "--")
+    docker.images_present = arrange != "no image"
+    if arrange != "no model" and name != "qwen3.8-27b-gguf":
+        missing = "model-2.safetensors" if arrange == "a shard short" else ""
+        cache_model(docker.home, repo, str(wanted.revision), missing=missing)
+    with pytest.raises(LauncherError, match=reason):
+        offline(docker).up([wanted])
+    assert not fetched(docker) and not docker.server_calls()
+
+
+def test_an_adapter_needs_the_model_it_was_trained_on(docker: FakeDocker) -> None:
+    decider = server("kev-4b")
+    hub = docker.home / ".cache/huggingface/hub"
+    snapshot = hub / f"models--jaredpalmer--kev-4b/snapshots/{decider.revision}"
+    snapshot.mkdir(parents=True)
+    for name in ("adapter_model.safetensors", "tokenizer_config.json"):
+        (snapshot / name).touch()
+    (snapshot / "adapter_config.json").write_text('{"base_model_name_or_path": "org/base"}')
+    launcher = offline(docker)
+    assert launcher.missing(launcher.sized(decider)) == "its weights are not all in the cache"
+    cache_model(docker.home, "org--base", "abc")
+    assert launcher.missing(launcher.sized(decider)) is None
+
+
+def test_an_offline_chat_template_is_made_without_a_network(docker: FakeDocker) -> None:
+    rerank = server("rerank-8b")
+    cache_model(docker.home, "nvidia--Nemotron-3.5-Rerank-8B-BF16", str(rerank.revision))
+    offline(docker).up([rerank])
+    made = next(c for c in docker.calls if "--entrypoint" in c)
+    assert flag(made, "--network") == "none" and "HF_HUB_OFFLINE=1" in made

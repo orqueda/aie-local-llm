@@ -29,6 +29,8 @@ class Model:
     default_params: dict[str, Any] = field(default_factory=dict)
     input_format: str | None = None
     memory: dict[str, float] | None = None
+    auto_start: bool = False
+    fallbacks: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,8 @@ def _model(name: str, entry: ModelEntry) -> Model:
         default_params=entry.default_params,
         input_format=entry.input_format,
         memory={"gpu_gib": memory.gpu_gib, "host_gib": memory.host_gib} if memory else None,
+        auto_start=entry.auto_start,
+        fallbacks=tuple(entry.fallbacks),
     )
 
 
@@ -134,12 +138,17 @@ class Registry:
             return [self.models[requested]]
         return [m for m in self.models.values() if m.model == requested]
 
-    def _alive(self, models: Sequence[Model]) -> list[Model]:
-        alive = self._prober.alive([m.probe_url for m in models])
-        return [m for m, up in zip(models, alive, strict=True) if up]
+    def alive(self, models: Sequence[Model]) -> list[Model]:
+        """Those of ``models`` whose server answers, in the same order."""
+        answers = self._prober.alive([m.probe_url for m in models])
+        return [m for m, up in zip(models, answers, strict=True) if up]
 
-    def resolve(self, requested: str, roles: Sequence[str]) -> Resolved:
-        """The running server for a request's ``model`` on an endpoint that serves ``roles``."""
+    def note(self, name: str, up: bool) -> None:
+        """A model was just started or stopped: no need to wait for the next probe."""
+        self._prober.note(self.models[name].probe_url, up)
+
+    def fitting(self, requested: str, roles: Sequence[str]) -> list[Model]:
+        """The entries a request's ``model`` can mean on an endpoint that serves ``roles``."""
         named = self._named(requested)
         if not named:
             raise UnknownModel(f"There is no model '{requested}'.", param="model")
@@ -150,27 +159,38 @@ class Registry:
                 f"{' or '.join(roles)} models.",
                 param="model",
             )
-        running = self._alive(fitting)
-        if not running:
-            first = fitting[0]
-            start = (
-                f" Start it with: uv run python -m app.aux_models up {first.name}"
-                if first.runtime
-                else ""
-            )
-            raise ModelNotRunning(f"The model '{requested}' is not running.{start}")
-        model = running[0]
+        return fitting
+
+    def resolved(self, requested: str, model: Model) -> Resolved:
+        """``model`` with the defaults of the entry and of the alias that was asked for."""
         alias_params = self.aliases[requested][1] if requested in self.aliases else {}
         return Resolved(model, {**model.default_params, **alias_params})
 
+    @staticmethod
+    def not_running(requested: str, model: Model, note: str = "") -> ModelNotRunning:
+        """The message ends with the command, so that it can be copied."""
+        how = ""
+        if model.runtime:
+            how = "Send the header X-Auto-Start: true, or start" if model.auto_start else "Start"
+            how = f" {how} it with: uv run python -m app.aux_models up {model.name}"
+        return ModelNotRunning(f"The model '{requested}' is not running.{note}{how}")
+
+    def resolve(self, requested: str, roles: Sequence[str]) -> Resolved:
+        """The running server for a request's ``model`` on an endpoint that serves ``roles``."""
+        fitting = self.fitting(requested, roles)
+        running = self.alive(fitting)
+        if not running:
+            raise self.not_running(requested, fitting[0])
+        return self.resolved(requested, running[0])
+
     def running(self, role: str) -> list[Model]:
         """The models of one role that answer now, in the catalogue's order."""
-        return self._alive([m for m in self.models.values() if m.role == role])
+        return self.alive([m for m in self.models.values() if m.role == role])
 
     def listing(self) -> list[Listed]:
         """Every alias and entry, stopped ones included."""
         models = list(self.models.values())
-        up = {m.name for m in self._alive(models)}
+        up = {m.name for m in self.alive(models)}
         started = self._containers()
 
         def status(model: Model) -> Status:

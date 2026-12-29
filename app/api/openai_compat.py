@@ -5,11 +5,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request, Response
 
 from app.api import forward
-from app.api.deps import get_proxy, get_registry
+from app.api.deps import get_lifecycle, get_proxy, get_registry
 from app.schemas.openai import ChatCompletionRequest, CompletionRequest, EmbeddingRequest
 from app.services.adapters.formats import embed_input
 from app.services.errors import BadRequest
-from app.services.registry import Registry
+from app.services.lifecycle import Lifecycle
+from app.services.registry import Registry, Resolved
 from app.services.reverse_proxy import Proxy
 
 router = APIRouter()
@@ -25,13 +26,16 @@ async def chat_completions(
     payload: ChatCompletionRequest,
     registry: Registry = Depends(get_registry),
     proxy: Proxy = Depends(get_proxy),
+    lifecycle: Lifecycle = Depends(get_lifecycle),
 ) -> Response:
-    resolved = await forward.resolve(request, registry, payload.model, CHAT_ROLES)
-    body = forward.outgoing(payload, resolved)
-    record = forward.record_of(request)
-    record.content("input", body)
-    url = f"{resolved.model.url}/chat/completions"
-    return await forward.send(proxy, url, body, "choices", record, streamable=True)
+    async def attempt(resolved: Resolved) -> Response:
+        body = forward.outgoing(payload, resolved)
+        record = forward.record_of(request)
+        record.content("input", body)
+        url = f"{resolved.model.url}/chat/completions"
+        return await forward.send(proxy, url, body, "choices", record, streamable=True)
+
+    return await forward.serve(request, registry, lifecycle, payload.model, CHAT_ROLES, attempt)
 
 
 @router.post("/completions", response_model=None)
@@ -40,13 +44,16 @@ async def completions(
     payload: CompletionRequest,
     registry: Registry = Depends(get_registry),
     proxy: Proxy = Depends(get_proxy),
+    lifecycle: Lifecycle = Depends(get_lifecycle),
 ) -> Response:
-    resolved = await forward.resolve(request, registry, payload.model, ("chat",))
-    body = forward.outgoing(payload, resolved)
-    record = forward.record_of(request)
-    record.content("input", body)
-    url = f"{resolved.model.url}/completions"
-    return await forward.send(proxy, url, body, "choices", record, streamable=True)
+    async def attempt(resolved: Resolved) -> Response:
+        body = forward.outgoing(payload, resolved)
+        record = forward.record_of(request)
+        record.content("input", body)
+        url = f"{resolved.model.url}/completions"
+        return await forward.send(proxy, url, body, "choices", record, streamable=True)
+
+    return await forward.serve(request, registry, lifecycle, payload.model, ("chat",), attempt)
 
 
 def _formatted(body: dict[str, Any], input_format: str | None) -> dict[str, Any]:
@@ -77,10 +84,14 @@ async def embeddings(
     payload: EmbeddingRequest,
     registry: Registry = Depends(get_registry),
     proxy: Proxy = Depends(get_proxy),
+    lifecycle: Lifecycle = Depends(get_lifecycle),
 ) -> Response:
-    resolved = await forward.resolve(request, registry, payload.model, ("embed",))
-    body = forward.outgoing(payload, resolved)
-    record = forward.record_of(request)
-    record.content("input", body)
-    body = _formatted(body, resolved.model.input_format)
-    return await forward.send(proxy, f"{resolved.model.url}/embeddings", body, "data", record)
+    async def attempt(resolved: Resolved) -> Response:
+        body = forward.outgoing(payload, resolved)
+        record = forward.record_of(request)
+        record.content("input", body)
+        body = _formatted(body, resolved.model.input_format)
+        url = f"{resolved.model.url}/embeddings"
+        return await forward.send(proxy, url, body, "data", record)
+
+    return await forward.serve(request, registry, lifecycle, payload.model, ("embed",), attempt)

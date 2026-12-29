@@ -21,6 +21,9 @@
 # SGLang chat 30000.
 #
 # The gateway looks a request's "model" up as an alias, then an entry's name, then a model id.
+# "auto_start: true" lets it start the entry on request and stop it again when idle. "fallbacks"
+# (chat and embedding) names entries that answer when this one cannot; embedding entries must then
+# declare the same "vector_space".
 # "default_params" (on an entry or an alias; the alias wins) fill request fields the caller left out.
 
 # Compile and kernel-tuning caches, kept between starts. null turns this off.
@@ -36,6 +39,11 @@ gateway:
   timeout_seconds: 600
   max_connections: 100
   max_upload_mb: 20
+  # Starting on request (docs/gateway.md). A stopped entry with auto_start is started for a request
+  # that sends "X-Auto-Start: true", or for every request with this switch on.
+  auto_start: false
+  idle_eviction_seconds: 900  # unused this long before it may be stopped to make room
+  startup_timeout_seconds: 600
 
 aliases:
   chat-main: {model: qwen3.5-9b}
@@ -286,6 +294,7 @@ models:
     revision: a9e9f4e2bcfbebc07bfc37f415e90ec88e3ed894
     port: 8010
     memory: {gpu_gib: 25, host_gib: 4.5}
+    auto_start: true
 
   embed-8b-nvfp4:
     extends: embed

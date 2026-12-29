@@ -57,3 +57,42 @@ def test_catalogue_is_cached() -> None:
 def test_names_that_are_not_listed_are_reported() -> None:
     with pytest.raises(ValueError, match="no model 'nope'; known: qwen3.5-9b"):
         get_catalogue().get("nope")
+
+
+def _entry(role: str, **extra: Any) -> dict[str, Any]:
+    kind = {"chat": "chat", "embed": "embeddings", "rerank": "classify"}[role]
+    return {"description": "d", "role": role, "kind": kind, "model": "org/m", **extra}
+
+
+def _remote(role: str, **extra: Any) -> dict[str, Any]:
+    return _entry(role, base_url="http://s.test/v1", **extra)
+
+
+@pytest.mark.parametrize(
+    ("models", "message"),
+    [
+        ({"a": _remote("chat", auto_start=True)}, "this repository starts"),
+        ({"a": _remote("chat", fallbacks=["a"])}, "another model"),
+        ({"a": _remote("chat", fallbacks=["nope"])}, "unknown fallback"),
+        ({"a": _remote("chat", fallbacks=["b"]), "b": _remote("embed")}, "another role"),
+        ({"a": _remote("rerank", fallbacks=["b"]), "b": _remote("rerank")}, "only chat and"),
+        ({"a": _remote("embed", fallbacks=["b"]), "b": _remote("embed")}, "same vector_space"),
+        (
+            {
+                "a": _remote("embed", fallbacks=["b"], vector_space="x"),
+                "b": _remote("embed", vector_space="y"),
+            },
+            "same vector_space",
+        ),
+    ],
+)
+def test_bad_fallbacks_are_rejected(models: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        Catalogue.model_validate({"memory": {"reserve_gib": 8}, "models": models})
+
+
+def test_nothing_starts_on_request_unless_it_says_so() -> None:
+    catalogue = get_catalogue()
+    assert not catalogue.gateway.auto_start
+    assert [n for n, e in catalogue.models.items() if e.auto_start] == ["embed-8b"]
+    assert not any(entry.fallbacks for entry in catalogue.models.values())

@@ -37,6 +37,8 @@ ROLE_LABEL = f"{LABEL}.role"
 PORT_LABEL = f"{LABEL}.port"
 GPU_LABEL = f"{LABEL}.gpu-gib"
 HOST_LABEL = f"{LABEL}.host-gib"
+# Set on containers a program started on its own, so that only those are ever stopped by it.
+STARTED_LABEL = f"{LABEL}.started-by"
 # The benchmark reads the served template from here.
 TEMPLATE_DIR = REPO_ROOT / "docker/nemotron-rerank/.generated"
 # Where each runtime listens inside its container.
@@ -98,6 +100,7 @@ class Container:
     host_gib: str
     state: str
     ports: str
+    started_by: str = ""
 
 
 def _gib(text: str) -> float:
@@ -130,7 +133,12 @@ class Launcher:
         download: Callable[[str], bytes] = fetch,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        offline: bool = False,
+        started_by: str | None = None,
     ) -> None:
+        """With ``offline``, nothing is pulled or downloaded: a model whose image or files are
+        not on this machine is not started, and its server runs without access to Hugging Face.
+        """
         self.home = home or Path.home()
         self.cache_dir = self._expand(cache_dir) if cache_dir else None
         self.hf_cache = self.home / ".cache/huggingface"
@@ -147,6 +155,8 @@ class Launcher:
         self._fetch = download
         self._sleep = sleep
         self._clock = clock
+        self.offline = offline
+        self.started_by = started_by
 
     def _expand(self, path: str) -> Path:
         return self.home / path[2:] if path.startswith("~/") else Path(path).resolve()
@@ -213,6 +223,8 @@ class Launcher:
             GPU_LABEL: f"{server.gpu_gib:g}",
             HOST_LABEL: f"{server.host_gib:g}",
         }
+        if self.started_by:
+            labels[STARTED_LABEL] = self.started_by
         return [arg for key, value in labels.items() for arg in ("--label", f"{key}={value}")]
 
     def _gguf_path(self, server: Server) -> Path:
@@ -230,7 +242,7 @@ class Launcher:
         """The ``docker run`` arguments for this server."""
         server = self.sized(server)
         head = ["run", "-d", "--rm", "--name", server.container, *self._labels(server)]
-        head += ["--gpus", "all"]
+        head += ["--gpus", "all", *(["--pull", "never"] if self.offline else [])]
         publish = ["-p", f"127.0.0.1:{server.port}:{_INSIDE_PORT[server.runtime]}"]
         if server.runtime == "llamacpp":
             return [*head, *publish, *self._llamacpp(server)]
@@ -247,7 +259,7 @@ class Launcher:
             "-e",
             f"USER={getpass.getuser()}",
             *[arg for key, value in server.env.items() for arg in ("-e", f"{key}={value}")],
-            *(["-e", "HF_HUB_OFFLINE=1"] if server.skip_files else []),
+            *(["-e", "HF_HUB_OFFLINE=1"] if server.skip_files or self.offline else []),
             *self._as_user(),
             *mounts,
         ]
@@ -330,9 +342,11 @@ class Launcher:
             return
         self.template_dir.mkdir(parents=True, exist_ok=True)
         self.echo(f"Generating the chat template for {server.model}...")
+        offline = ["--pull", "never", "--network", "none", "-e", "HF_HUB_OFFLINE=1"]
         self._docker(
             "run",
             "--rm",
+            *(offline if self.offline else []),
             *self._as_user(),
             "-v",
             f"{self.template_dir}:/out",
@@ -439,11 +453,60 @@ class Launcher:
             partial.write_bytes(data)
             partial.replace(target)
 
+    def _complete(self, snapshot: Path) -> bool:
+        """Whether a cached revision has its weights, tokenizer and configuration.
+
+        An adapter also needs some revision of the model it was trained on.
+        """
+        index = snapshot / "model.safetensors.index.json"
+        if index.is_file():
+            weights = set(json.loads(index.read_text())["weight_map"].values())
+        else:
+            weights = {p.name for p in snapshot.glob("*.safetensors")}
+        if not weights or not all((snapshot / name).is_file() for name in weights):
+            return False
+        if not (snapshot / "tokenizer_config.json").is_file():
+            return False
+        adapter = snapshot / "adapter_config.json"
+        if not adapter.is_file():
+            return (snapshot / "config.json").is_file()
+        base = str(json.loads(adapter.read_text()).get("base_model_name_or_path") or "")
+        cached = self.hf_cache / "hub" / f"models--{base.replace('/', '--')}" / "snapshots"
+        return bool(base) and any(self._complete(s) for s in cached.glob("*"))
+
+    def missing(self, server: Server) -> str | None:
+        """What a start would have to pull or download first; ``None`` if nothing."""
+        if self._run(["docker", "image", "inspect", server.image], show=False).returncode != 0:
+            return "its image is not on this machine"
+        if server.runtime == "llamacpp":
+            try:
+                self._gguf_path(server)
+            except LauncherError:
+                return "its model file is not in the cache"
+            return None
+        revision = self._cached_revision(server)
+        repo = self.hf_cache / "hub" / f"models--{server.model.replace('/', '--')}"
+        if not revision or not self._complete(repo / "snapshots" / revision):
+            return "its weights are not all in the cache"
+        if server.draft_tokens and not self._draft_cached(server):
+            return "its draft model is not in the cache"
+        for wanted in server.files:
+            target = self.cache_dir / wanted.path if self.cache_dir else None
+            if not target or not target.is_file():
+                return "a file it needs is not in the cache"
+        return None
+
     def _prepare(self, server: Server) -> None:
         """Pull and download what the start needs; none of it loads a model."""
         self.hf_cache.mkdir(parents=True, exist_ok=True)
         if self.cache_dir:
             self.cache_dir.mkdir(parents=True, exist_ok=True)  # or Docker creates it as root
+        if self.offline:
+            if reason := self.missing(server):
+                raise LauncherError(f"{server.name}: {reason}")
+            if server.chat_template:
+                self._prepare_template(server)
+            return
         if server.runtime == "llamacpp":
             self._gguf_path(server)
         self._pull_if_missing(server.image)
@@ -466,6 +529,7 @@ class Launcher:
             *[f'{{{{.Label "{label}"}}}}' for label in labels],
             "{{.State}}",
             "{{.Ports}}",
+            f'{{{{.Label "{STARTED_LABEL}"}}}}',
         ]
         filters = ["--filter", f"label={NAME_LABEL}"]
         out = self._docker("ps", "-a", *filters, "--format", "\t".join(fields))
@@ -476,6 +540,10 @@ class Launcher:
         """``running`` once the server answers, ``loading`` until then."""
         answers = container.port.isdecimal() and self._alive(int(container.port))
         return "running" if answers else "loading"
+
+    def queued(self) -> set[str]:
+        """Names of the launches waiting for their turn."""
+        return {ticket.name for ticket in self.queue.tickets()}
 
     def account(self, before: int | None = None) -> Account:
         """What running, loading and queued models hold or will take.

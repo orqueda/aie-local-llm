@@ -21,9 +21,10 @@ def error_response(
     type: str = "invalid_request_error",
     code: str | None = None,
     param: str | None = None,
+    headers: dict[str, str] | None = None,
 ) -> JSONResponse:
     error = {"message": message, "type": type, "param": param, "code": code}
-    return JSONResponse(status_code=status_code, content={"error": error})
+    return JSONResponse(status_code=status_code, content={"error": error}, headers=headers)
 
 
 def _describe(errors: Sequence[Any]) -> str:
@@ -47,7 +48,9 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def _gateway_error(request: Request, exc: GatewayError) -> JSONResponse:
         logger.warning("%s on %s: %s", type(exc).__name__, request.url.path, exc.message)
         record_of(request).failed(exc.code or exc.type)
-        return error_response(exc.status_code, exc.message, exc.type, exc.code, exc.param)
+        return error_response(
+            exc.status_code, exc.message, exc.type, exc.code, exc.param, exc.headers
+        )
 
     @app.exception_handler(HTTPException)
     async def _http_exception(request: Request, exc: HTTPException) -> JSONResponse:
