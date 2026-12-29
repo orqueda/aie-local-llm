@@ -4,6 +4,7 @@ import httpx
 
 from app.services.adapters import rerank
 from app.services.adapters.parse import clean
+from app.services.errors import UpstreamRejected
 from app.services.registry import Model
 from app.services.reverse_proxy import Proxy, relay
 from tests.conftest import Stream, sse
@@ -63,3 +64,25 @@ def test_parser_tokens_are_removed_and_tables_kept() -> None:
         "<class_Table>\n\n\n\n<pad>"
     )
     assert clean(raw) == "\\begin{tabular}{ll} a & b \\end{tabular}"
+
+
+def test_field_errors_reach_the_caller_without_the_values_sent() -> None:
+    detail = [
+        {"loc": ["body", "questions", "q"], "msg": "unknown type", "input": "private text"},
+        {"loc": ["body"], "msg": "state is required"},
+    ]
+
+    async def ask() -> UpstreamRejected:
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(422, json={"detail": detail})
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            try:
+                await Proxy(client).send("http://s.test/v1/systemone", {})
+            except UpstreamRejected as exc:
+                return exc
+        raise AssertionError("not rejected")
+
+    error = asyncio.run(ask())
+    assert error.status_code == 422
+    assert error.message == "questions.q: unknown type; state is required"

@@ -44,8 +44,21 @@ def root_url(base_url: str) -> str:
     return base_url.removesuffix("/v1")
 
 
+def _field_errors(detail: Any) -> str | None:
+    """A list of field errors as one line, without the values that were sent along with them."""
+    if not isinstance(detail, list):
+        return None
+    lines = []
+    for item in detail:
+        if isinstance(item, dict) and isinstance(item.get("msg"), str):
+            loc = item.get("loc")
+            where = ".".join(str(p) for p in loc if p != "body") if isinstance(loc, list) else ""
+            lines.append(f"{where}: {item['msg']}" if where else item["msg"])
+    return "; ".join(lines) or None
+
+
 def _reason(response: httpx.Response) -> tuple[str, str | None]:
-    """The server's message and error type, from either of the shapes servers use."""
+    """The server's message and error type, from any of the shapes servers use."""
     try:
         body = response.json()
     except ValueError:
@@ -56,6 +69,7 @@ def _reason(response: httpx.Response) -> tuple[str, str | None]:
         error = body.get("error")
         source = error if isinstance(error, dict) else body
         message = source.get("message") or source.get("detail")
+        message = _field_errors(message) or message
         kind = source.get("type")
     if not isinstance(message, str):
         message = f"The model server rejected the request ({response.status_code})."

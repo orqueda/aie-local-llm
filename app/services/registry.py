@@ -47,8 +47,9 @@ class Listed:
 
 
 def _probe_url(entry: ModelEntry) -> str:
-    # A server run elsewhere may have no /health; the model list is part of the API.
-    if not entry.launchable:
+    # A server run elsewhere may have no /health, and SGLang's generates a token and takes about a
+    # second, longer than a probe waits. The model list is part of the API.
+    if not entry.launchable or entry.runtime == "sglang":
         return f"{entry.url}/models"
     return f"http://127.0.0.1:{entry.port}/health"
 

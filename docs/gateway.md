@@ -54,6 +54,9 @@ Where the gateway passes a request on, every field reaches the server, including
 `reasoning_effort`, `chat_template_kwargs` and image input, and the server's answer comes back unchanged.
 Streaming works as with the server itself.
 
+A model counts as running when its server answers `/health`, or `/v1/models` for SGLang, whose `/health`
+runs a generation and takes about a second. The answer is kept for 3 seconds.
+
 ## Chat
 
 ```bash

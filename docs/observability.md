@@ -70,7 +70,9 @@ A request can describe itself with headers:
 | `X-Agent-Step` | `agent.step` |
 
 Calls nest in one trace only when they carry the same `traceparent`; a session id alone groups separate
-traces. With the OpenTelemetry SDK in the client:
+traces. To see them under the caller's own span, the client must export that span to the same viewer, with
+the resource attribute `openinference.project.name=aie-local-llm` so that it lands in the same project. With
+the OpenTelemetry SDK in the client:
 
 ```python
 import httpx
