@@ -10,11 +10,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api.deps import get_proxy, get_registry, get_settings
+from app.aux_models.launcher import Container
 from app.core.catalogue import Catalogue
 from app.main import app
 from app.services.health import Prober
-from app.services.registry import Registry
+from app.services.registry import Registrations, Registry
 from app.services.reverse_proxy import Proxy
+from tests.fake_launcher import container
 
 for _key in ("OPENAI_API_KEY", "VLLM_API_KEY", "AIE_LOCAL_LLM_API_KEY", "GATEWAY_API_KEY"):
     os.environ.pop(_key, None)
@@ -179,7 +181,7 @@ def answering() -> set[str]:
 
 @pytest.fixture
 def starting() -> set[str]:
-    """Names with a container."""
+    """Entries with a container."""
     return set()
 
 
@@ -195,7 +197,12 @@ def registry(answering: set[str], starting: set[str]) -> Registry:
     def answers(url: str) -> bool:
         return httpx.URL(url).host.removesuffix(".test") in answering
 
-    return Registry.from_catalogue(catalogue, Prober(answers, ttl_s=0), lambda: starting)
+    def containers() -> list[Container]:
+        return [container(catalogue, name) for name in starting]
+
+    return Registry.from_catalogue(
+        catalogue, Prober(answers, ttl_s=0), Registrations(containers, ttl_s=0)
+    )
 
 
 @pytest.fixture

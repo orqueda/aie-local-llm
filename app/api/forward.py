@@ -78,7 +78,9 @@ async def serve[T](
         if startable:
             try:
                 await lifecycle.ensure(startable.name)
-                model = startable
+                # Read again: it is registered now, maybe on the port someone started it with.
+                models = await run_in_threadpool(lambda: registry.models)
+                model = models[startable.name]
             except GatewayError as exc:
                 failure = exc
     if model is not None:

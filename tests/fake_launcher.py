@@ -32,6 +32,26 @@ def entry(port: int, gib: float, role: str = "chat", **extra: Any) -> dict[str, 
     }
 
 
+def container(
+    catalogue: Catalogue, name: str, started_by: str = "", port: int | None = None
+) -> Container:
+    """The running container of an entry."""
+    item = catalogue.models[name]
+    return Container(
+        f"fake-{name}",
+        name,
+        item.served_model,
+        item.role,
+        str(port or item.port),
+        "0",
+        "0",
+        "running",
+        "",
+        started_by,
+        item.runtime or "",
+    )
+
+
 class FakeLauncher:
     """Keeps a list of containers whose memory is all taken."""
 
@@ -60,24 +80,13 @@ class FakeLauncher:
 
     def containers(self, names: Sequence[str] | None = None) -> list[Container]:
         return [
-            Container(
-                f"fake-{name}",
-                name,
-                name,
-                "chat",
-                str(self.catalogue.models[name].port),
-                "0",
-                "0",
-                "running",
-                "",
-                started_by,
-            )
+            container(self.catalogue, name, started_by)
             for name, started_by in self.running.items()
             if names is None or name in names
         ]
 
-    def state(self, container: Container) -> str:
-        return "loading" if container.model_name in self.loading else "running"
+    def state(self, found: Container) -> str:
+        return "loading" if found.model_name in self.loading else "running"
 
     def queued(self) -> set[str]:
         return self.waiting
@@ -114,7 +123,7 @@ class FakeLauncher:
             self._on_down(name)
         return list(names)
 
-    def wait(self, container: str, port: int, timeout_s: float) -> float:
-        self.waits.append(container)
+    def wait(self, name: str, port: int, timeout_s: float) -> float:
+        self.waits.append(name)
         self.loading.clear()
         return 1.0

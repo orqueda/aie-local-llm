@@ -32,6 +32,13 @@ class HostMemory:
         """What a server's memory fraction is a fraction of."""
         return self.gpus[0][1] if self.gpus else self.total
 
+    def free_as_measured(self, startup_gib: float) -> float:
+        """What a server finds free once it has taken ``startup_gib``: SGLang's fraction is of this.
+
+        Where the GPU has memory of its own, what the server takes first is the host's.
+        """
+        return self.gpus[0][0] if self.gpus else max(0.0, self.available - startup_gib)
+
 
 def parse_gpu_memory(output: str) -> tuple[tuple[float, float], ...]:
     """``nvidia-smi``'s free and total MiB per GPU; ``[N/A]`` means the host's memory is used."""

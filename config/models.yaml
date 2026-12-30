@@ -11,9 +11,10 @@
 #
 # memory, in GiB:
 #   gpu_gib      what the server is given or grows to under load; for vLLM and SGLang it sets the memory
-#                fraction (gpu_gib / total)
+#                fraction: of the total for vLLM, of what is free as it starts for SGLang
 #   host_gib     ordinary memory of the server process and its caches
 #   min_gpu_gib  smallest gpu_gib worth suggesting when the model does not fit
+#   startup_gib  what a server takes before it measures the free memory (SGLang); part of host_gib
 # Figures marked "estimate" have not been measured at this size.
 #
 # A server run elsewhere takes "base_url" and no runtime: the gateway routes to it, the launcher ignores it.
@@ -21,9 +22,9 @@
 # SGLang chat 30000.
 #
 # The gateway looks a request's "model" up as an alias, then an entry's name, then a model id.
-# "auto_start: true" lets it start the entry on request and stop it again when idle. "fallbacks"
-# (chat and embedding) names entries that answer when this one cannot; embedding entries must then
-# declare the same "vector_space".
+# "auto_start: true", set here by every template, lets it start an entry on request and stop it again
+# when idle. "fallbacks" (chat and embedding) names entries that answer when this one cannot;
+# embedding entries must then declare the same "vector_space".
 # "default_params" (on an entry or an alias; the alias wins) fill request fields the caller left out.
 
 # Compile and kernel-tuning caches, kept between starts. null turns this off.
@@ -59,6 +60,7 @@ aliases:
 
 templates:
   vllm-chat:
+    auto_start: true
     role: chat  # chat | decision | embed | rerank | parse: routing and health grouping
     kind: chat  # chat | embeddings | classify | systemone: the API the server speaks
     runtime: vllm  # vllm | sglang | llamacpp: how the command is built and memory is capped
@@ -70,6 +72,7 @@ templates:
 
   # vLLM with the LMCache KV-cache connector; the pinned image includes LMCache.
   lmcache-chat:
+    auto_start: true
     role: chat
     kind: chat
     runtime: vllm
@@ -88,6 +91,7 @@ templates:
       LMCACHE_MAX_LOCAL_CPU_SIZE: "20"
 
   sglang-chat:
+    auto_start: true
     role: chat
     kind: chat
     runtime: sglang
@@ -97,9 +101,11 @@ templates:
     flags:
       --dtype: bfloat16
       --attention-backend: flashinfer
+    memory: {startup_gib: 3.6}  # measured with Kev-4B
 
   # Typed decisions (yes/no, pick one, rating) on /v1/systemone. No chat.
   sglang-decision:
+    auto_start: true
     role: decision
     kind: systemone
     runtime: sglang
@@ -108,8 +114,10 @@ templates:
     env_prefix: DECISION_
     flags:
       --enable-metrics: true
+    memory: {startup_gib: 3.6}  # measured with Kev-4B
 
   llamacpp-chat:
+    auto_start: true
     role: chat
     kind: chat
     runtime: llamacpp
@@ -124,6 +132,7 @@ templates:
       --jinja: true
 
   embed:
+    auto_start: true
     role: embed
     kind: embeddings
     runtime: vllm
@@ -143,6 +152,7 @@ templates:
       --limit-mm-per-prompt: {image: 0}
 
   rerank:
+    auto_start: true
     role: rerank
     kind: classify
     runtime: vllm
@@ -164,6 +174,7 @@ templates:
       --limit-mm-per-prompt: {image: 0}
 
   parse:
+    auto_start: true
     role: parse
     kind: chat
     runtime: vllm
@@ -294,7 +305,6 @@ models:
     revision: a9e9f4e2bcfbebc07bfc37f415e90ec88e3ed894
     port: 8010
     memory: {gpu_gib: 25, host_gib: 4.5}
-    auto_start: true
 
   embed-8b-nvfp4:
     extends: embed

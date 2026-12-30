@@ -14,7 +14,7 @@ from app.core.catalogue import Catalogue
 from app.main import app
 from app.services.health import Prober
 from app.services.lifecycle import Lifecycle
-from app.services.registry import Registry
+from app.services.registry import Registrations, Registry
 from app.services.reverse_proxy import Proxy
 from tests.fake_launcher import FakeLauncher, entry
 
@@ -63,7 +63,9 @@ class Setup:
             on_down=lambda name: self.answering.discard(name),
         )
         self.registry = Registry.from_catalogue(
-            self.launcher.catalogue, Prober(self._answers, ttl_s=0), set
+            self.launcher.catalogue,
+            Prober(self._answers, ttl_s=0),
+            Registrations(self.launcher.containers, ttl_s=0),
         )
         self.lifecycle = Lifecycle(
             self.launcher.catalogue,
@@ -260,3 +262,69 @@ def test_an_embedding_fallback_applies_its_own_input_format(
     response = client.post("/v1/embeddings", json=body)
     assert response.status_code == 200 and response.headers["x-gateway-model"] == "spare"
     assert setup.sent[-1][1]["input"] == "query: text"
+
+
+def by_hand(setup: Setup, name: str) -> None:
+    """A model someone started themselves."""
+    setup.launcher.running[name] = ""
+    setup.answering.add(name)
+
+
+def test_a_model_started_by_hand_is_stopped_when_a_request_says_so(
+    client: TestClient, setup: Setup
+) -> None:
+    by_hand(setup, "hand")
+    assert client.post("/v1/chat/completions", json=chat("hand")).status_code == 200
+
+    stopped = client.post("/v1/model/stop", json={"model": "hand"})
+    assert stopped.json() == {"model": "hand", "stopped": ["hand"]}
+    assert setup.launcher.downs == ["hand"]
+    # Removed at once: neither served nor listed as running.
+    assert client.post("/v1/chat/completions", json=chat("hand")).status_code == 503
+    assert client.get("/v1/models/hand").json()["status"] == "stopped"
+    # Nothing left to stop, which is not an error.
+    again = client.post("/model/stop", json={"model": "hand"})
+    assert again.status_code == 200 and again.json()["stopped"] == []
+
+
+def test_only_the_named_model_is_stopped(client: TestClient, setup: Setup) -> None:
+    by_hand(setup, "hand")
+    by_hand(setup, "cold")
+    answer = client.post("/v1/model/stop", json={"model": "org/model-8001"})
+    assert answer.json()["stopped"] == ["cold"]
+    assert list(setup.launcher.running) == ["hand"]
+
+
+@pytest.mark.parametrize(
+    "model, status, code",
+    [("nothing", 404, "model_not_found"), ("main", 400, None)],
+    ids=["unknown", "run elsewhere"],
+)
+def test_what_cannot_be_stopped(
+    client: TestClient, setup: Setup, model: str, status: int, code: str | None
+) -> None:
+    response = client.post("/v1/model/stop", json={"model": model})
+    assert response.status_code == status and response.json()["error"]["code"] == code
+    assert setup.launcher.downs == []
+
+
+@pytest.mark.parametrize("content_type", ["text/plain", "application/x-www-form-urlencoded", None])
+def test_a_stop_must_be_sent_as_json(
+    client: TestClient, setup: Setup, content_type: str | None
+) -> None:
+    # What a web page of another origin can send without the gateway's permission.
+    by_hand(setup, "hand")
+    headers = {"Content-Type": content_type} if content_type else {}
+    response = client.post("/v1/model/stop", content='{"model": "hand"}', headers=headers)
+    assert response.status_code == 400
+    assert client.get("/v1/model/stop?model=hand").status_code in (404, 405)
+    assert setup.launcher.downs == []
+
+
+def test_a_stop_needs_the_key_when_one_is_set(
+    client: TestClient, setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GATEWAY_API_KEY", "test-key")
+    by_hand(setup, "hand")
+    assert client.post("/v1/model/stop", json={"model": "hand"}).status_code == 401
+    assert setup.launcher.downs == []

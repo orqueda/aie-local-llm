@@ -1,16 +1,30 @@
 # The gateway: one address for every model
 
 The gateway (`app/`) serves chat, typed decisions, embeddings, reranking and document parsing from one
-OpenAI-compatible address. It runs no model itself: start models with the launcher, and the gateway finds the
-ones that answer. It can also [start a model for a request](#starting-on-request), if the model allows it.
+OpenAI-compatible address, meant to be the only address a client needs. It runs no model itself: models
+[register](#which-models-it-serves) as the launcher starts them. It can also
+[start a model for a request](#starting-on-request), if the model allows it, and
+[stop one](#stopping-a-model) when told to.
 
 ```bash
 uv sync
 uv run python -m app        # the address in config/models.yaml: http://127.0.0.1:9100
 ```
 
-`uv run uvicorn app.main:app --port <port>` works too. Each model server still answers on its own port,
-which is what the benchmarks use.
+`uv run uvicorn app.main:app --port <port>` works too. Each model server also answers on its own port on
+`127.0.0.1`, for use on this machine only (the benchmarks do).
+
+## Which models it serves
+
+Starting a model registers it: the gateway reads the labels the launcher puts on each container.
+
+- `up` (or a `run.sh` script) registers the model at the port it was started with. A model that is not in the
+  catalogue is served under its container's name and its model id.
+- `down` removes it, as does `docker stop` or a server that exits. Either change takes a few seconds to show.
+- A local model is served only while registered. Something else answering on its port is not taken for it.
+- A server run elsewhere (`base_url`) needs no registration.
+
+The gateway needs `docker` for this.
 
 ## Naming a model
 
@@ -46,6 +60,7 @@ Each is also served without `/v1`; `/metrics` and `/health` have no `/v1` form.
 | `POST /v1/parse`, `POST /v1/ocr` | parse | builds the parser's request from an image |
 | `GET /v1/models`, `GET /v1/models/{id}` | all | names, with `role` and `status` |
 | `GET /v1/model/info` | all | entry, model, runtime, status and planned memory |
+| `POST /v1/model/stop` | all | [stops](#stopping-a-model) the model's container |
 | `GET /health`, `/health/{role}` | all | the running models; a role with none is a 503 |
 | `GET /health/liveliness`, `/health/readiness` | - | the process answers; its configuration is loaded |
 | `GET /metrics` | - | Prometheus metrics (not under `/v1`) |
@@ -156,7 +171,8 @@ curl http://127.0.0.1:9100/v1/systemone -H "Content-Type: application/json" -d '
 A request for a model that is not running gets a 503 that says what the model needs, how much memory is free and
 the command that starts it. The gateway starts it instead when the entry has `auto_start: true` in
 `config/models.yaml` **and** either the request asks (`X-Auto-Start: true`, or `?auto_start=true`) or
-`gateway.auto_start` is on. The catalogue ships with the switch off and `auto_start` on `embed-8b` only.
+`gateway.auto_start` is on. The catalogue ships with `auto_start` on every model and the switch off, so a model
+starts only for a request that asks.
 
 ```bash
 curl http://127.0.0.1:9100/v1/embeddings -H "Content-Type: application/json" -H "X-Auto-Start: true" \
@@ -178,11 +194,29 @@ ones that all of these hold for:
 - the gateway started it (never a container started by hand, or another program's), and it has `auto_start`;
 - it has not been used for `gateway.idle_eviction_seconds` (900), counted from the gateway's own start for
   models it finds running;
-- no request is in flight through the gateway, and the server's `/metrics` reports none running or waiting.
+- no request for it is in flight through the gateway.
 
-Nothing is stopped unless that makes enough room. A server whose `/metrics` has no request counts (llama.cpp,
-or SGLang without `--enable-metrics`) is never stopped. A client that calls a model's own port is seen only
-while one of its requests is running.
+Nothing is stopped unless that makes enough room. Only requests through the gateway count as use. A model
+started by hand stays up until something says to stop it.
+
+## Stopping a model
+
+```bash
+curl http://127.0.0.1:9100/v1/model/stop -H "Content-Type: application/json" -d '{"model": "chat-main"}'
+```
+
+The answer is `{"model": "chat-main", "stopped": ["qwen3.5-9b"]}`, with an empty list if it was not running.
+
+- `model` is an alias, an entry name or a model id. A model id that several running entries serve stops
+  each of them.
+- **However it was started**, by hand or by the gateway, and whether or not it has `auto_start`.
+- **Requests it is answering fail**, as with `uv run python -m app.aux_models down NAME`.
+- A model the gateway is still starting answers 409: stop it once it is ready, or with `down`.
+- A server run elsewhere (`base_url`) is not stopped from here.
+- The body has to be sent as `Content-Type: application/json`, which a web page on another origin cannot do.
+
+The next request that asks starts the model again, and so does any request for it if `gateway.auto_start`
+is on.
 
 ## Fallbacks
 
@@ -208,6 +242,7 @@ Errors have the OpenAI shape, `{"error": {"message", "type", "param", "code"}}`:
 | 400 | a bad request, or a model that does not serve this endpoint |
 | 401 | a missing or wrong key |
 | 404 | no such model |
+| 409 | `model_busy`: the model is being started or stopped |
 | 503 | the model is not there: see the codes below |
 | 502 | the model server could not be reached or failed; see `docker logs` |
 
@@ -218,6 +253,7 @@ Errors have the OpenAI shape, `{"error": {"message", "type", "param", "code"}}`:
 | `insufficient_memory` | does not fit, and no idle model may be stopped to make room |
 | `model_not_available` | something would have to be downloaded first |
 | `model_start_failed` | the start failed; see the gateway's log |
+| `model_stop_failed` | the stop failed; see the gateway's log |
 
 A server's own refusal (a prompt that is too long, say) keeps its status and message. A server that was not
 reached, or answered with a temporary error, is tried three times; a slow answer is not asked for again, and
@@ -239,7 +275,7 @@ The gateway listens on `127.0.0.1` (`gateway.host`); keep it there on a shared n
 set `GATEWAY_API_KEY` in `.env` and send `Authorization: Bearer <key>`. It then protects every endpoint
 except the liveliness and readiness checks. The model servers' own ports have no key.
 
-**Set a key before adding `auto_start` to more models or turning `gateway.auto_start` on.** Without one, any
-program on this machine can make the gateway start and stop models. A web page open in a browser here cannot
-send the JSON the other endpoints take, but it can post to the parse endpoint, and so could start a parser
-that has `auto_start`.
+**Set a key if anything else runs on this machine.** Without one, any program here can make the gateway start
+models, since every model has `auto_start`, and stop any of them. A web page open in a browser here cannot send
+the JSON that stopping and most endpoints take, but it can post to the parse endpoint with `?auto_start=true`,
+and so start the parser.

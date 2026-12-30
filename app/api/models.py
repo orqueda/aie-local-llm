@@ -1,14 +1,18 @@
 from fastapi import APIRouter, Depends
+from fastapi.concurrency import run_in_threadpool
 
-from app.api.deps import get_registry
+from app.api.deps import get_lifecycle, get_registry
 from app.schemas.discovery import (
     ModelDetail,
     ModelInfoResponse,
     ModelInfoRow,
     ModelObject,
     ModelsResponse,
+    StopRequest,
+    StopResponse,
 )
 from app.services.errors import UnknownModel
+from app.services.lifecycle import Lifecycle
 from app.services.registry import Listed, Registry
 
 router = APIRouter()
@@ -50,3 +54,17 @@ def model_info(registry: Registry = Depends(get_registry)) -> ModelInfoResponse:
             for item in registry.listing()
         ]
     )
+
+
+@router.post("/model/stop", response_model=StopResponse)
+async def stop_model(
+    payload: StopRequest,
+    registry: Registry = Depends(get_registry),
+    lifecycle: Lifecycle = Depends(get_lifecycle),
+) -> StopResponse:
+    """Stop a model's container, however it was started.
+
+    The body must be sent as JSON: a web page on another origin cannot do that.
+    """
+    names = await run_in_threadpool(registry.startable, payload.model)
+    return StopResponse(model=payload.model, stopped=await lifecycle.stop(names))

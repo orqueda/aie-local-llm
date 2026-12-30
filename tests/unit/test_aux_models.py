@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,9 @@ from app.aux_models.launcher import (
     NAME_LABEL,
     PORT_LABEL,
     ROLE_LABEL,
+    RUNTIME_LABEL,
     STARTED_LABEL,
+    FollowedLog,
     Launcher,
     LauncherError,
 )
@@ -60,6 +63,7 @@ class FakeDocker:
         self.has_model = True
         self.exit_on_logs = False
         self.log = "INFO starting\n"
+        self.followed: list[str] = []
 
     def __call__(
         self, args: Sequence[str], *, show: bool = False
@@ -92,21 +96,37 @@ class FakeDocker:
             out = f"8000/tcp -> {self.publish}:{self.containers[call[1]][PORT_LABEL]}\n"
         elif call[0] == "stop":
             del self.containers[call[1]]
-        elif call[0] == "logs":
-            out = self.log
-            if self.exit_on_logs:
-                self.containers.clear()
         return subprocess.CompletedProcess(list(args), code, out, "")
+
+    def follow(self, name: str) -> "FakeLog":
+        self.followed.append(name)
+        return FakeLog(self)
 
     @staticmethod
     def _row(name: str, labels: dict[str, str]) -> str:
         keys = (NAME_LABEL, MODEL_LABEL, ROLE_LABEL, PORT_LABEL, GPU_LABEL, HOST_LABEL)
         ports = f"127.0.0.1:{labels[PORT_LABEL]}->8000/tcp"
-        row = [name, *[labels[k] for k in keys], "running", ports, labels.get(STARTED_LABEL, "")]
+        later = [labels.get(k, "") for k in (STARTED_LABEL, RUNTIME_LABEL)]
+        row = [name, *[labels[k] for k in keys], "running", ports, *later]
         return "\t".join(row) + "\n"
 
     def server_calls(self) -> list[list[str]]:
         return [c for c in self.calls if c[:2] == ["run", "-d"]]
+
+
+class FakeLog:
+    """The followed log of a ``FakeDocker``'s container, which may exit while being followed."""
+
+    def __init__(self, docker: FakeDocker) -> None:
+        self.docker = docker
+        if docker.exit_on_logs:
+            docker.containers.clear()
+
+    def read(self) -> str:
+        return self.docker.log
+
+    def close(self) -> None:
+        pass
 
 
 def cache_draft(home: Path, revision: str, model: str = "nvidia--Nemotron-3.5-Parse") -> None:
@@ -145,6 +165,7 @@ def make_launcher(docker: FakeDocker, **kwargs: Any) -> Launcher:
         "alive": lambda port: True,
         "sleep": lambda seconds: None,
         "download": lambda url: b"vocabulary",
+        "follow": docker.follow,
     }
     return Launcher("~/.cache/aux", **{**defaults, **kwargs})
 
@@ -208,7 +229,9 @@ def test_decision_model_command_pins_its_revision_and_memory(docker: FakeDocker)
     command = make_launcher(docker).command(server("kev-4b"))
     assert flag(command, "-p") == "127.0.0.1:8003:30000"
     assert flag(command, "--revision") == CATALOGUE.models["kev-4b"].revision
-    assert float(flag(command, "--mem-fraction-static")) == pytest.approx(11 / TOTAL, abs=1e-4)
+    assert float(flag(command, "--mem-fraction-static")) == pytest.approx(
+        11 / (115 - 3.6), abs=1e-4
+    )
     assert flag(command, "--context-length") == "16384"
     assert "--enable-metrics" in command
     # The chat template's flags do not apply, and a first start must be able to reach the Hub.
@@ -320,6 +343,7 @@ def test_command_publishes_on_loopback_and_passes_the_token_by_name(
 
 def test_command_labels_the_container_with_its_plan(docker: FakeDocker) -> None:
     command = make_launcher(docker).command(server("embed-1b-nvfp4"))
+    assert f"{RUNTIME_LABEL}=vllm" in command
     for label in (f"{NAME_LABEL}=embed-1b-nvfp4", f"{ROLE_LABEL}=embed", f"{GPU_LABEL}=6"):
         assert label in command
     assert f"{HOST_LABEL}=4.5" in command and f"{PORT_LABEL}=8015" in command
@@ -370,8 +394,44 @@ def test_sglang_command(docker: FakeDocker) -> None:
     assert flag(command, "-p") == "127.0.0.1:30000:30000"
     assert flag(command, "--model-path") == "Qwen/Qwen2.5-3B-Instruct"
     assert flag(command, "--context-length") == "4096"
-    assert float(flag(command, "--mem-fraction-static")) == pytest.approx(49 / TOTAL, abs=1e-4)
+    assert float(flag(command, "--mem-fraction-static")) == pytest.approx(
+        49 / (115 - 3.6), abs=1e-4
+    )
     assert "--gpu-memory-utilization" not in command
+
+
+@pytest.mark.parametrize(
+    "memory, free",
+    # Where the GPU shares the host's memory, the server has taken some before it looks.
+    [(HostMemory(56.0, TOTAL), 52.4), (HostMemory(100.0, 128.0, ((40.0, 96.0),)), 40.0)],
+    ids=["shared", "own"],
+)
+def test_sglang_takes_its_share_of_what_is_free_as_it_starts(
+    docker: FakeDocker, memory: HostMemory, free: float
+) -> None:
+    seen = [HostMemory(110.0, TOTAL)]
+    launcher = make_launcher(docker, memory=lambda: seen[0])
+    sized = launcher.sized(server("kev-4b"))
+    assert sized.gpu_memory_utilization is None
+    seen[0] = memory  # other models loaded while this one was queued
+    share = float(flag(launcher.command(sized), "--mem-fraction-static"))
+    assert share * free == pytest.approx(11, abs=0.02)
+
+
+def test_a_fraction_given_for_sglang_is_of_the_free_memory(docker: FakeDocker) -> None:
+    launcher = make_launcher(docker, memory=lambda: HostMemory(50.0, TOTAL))
+    given = wrapper("qwen2.5-3b-sglang", "SGLANG_", GPU_MEMORY_UTILIZATION="0.2")
+    sized = launcher.sized(given)
+    assert sized.gpu_gib == 9.3  # 0.2 of 50 - 3.6
+    assert flag(launcher.command(sized), "--mem-fraction-static") == "0.2"
+
+
+@pytest.mark.parametrize("available", [14.0, 2.0])
+def test_sglang_forced_into_too_little_memory_is_given_all_of_it(
+    docker: FakeDocker, available: float
+) -> None:
+    launcher = make_launcher(docker, memory=lambda: HostMemory(available, TOTAL))
+    assert flag(launcher.command(server("kev-4b")), "--mem-fraction-static") == "1"
 
 
 def cache_gguf(home: Path) -> None:
@@ -478,9 +538,32 @@ def not_ready(*_: Any) -> float:
 def test_wait_reports_the_log_of_a_server_that_exits(docker: FakeDocker) -> None:
     launcher = make_launcher(docker, ready=not_ready)
     launcher.up([server("embed-8b")], wait=False)
-    docker.exit_on_logs, docker.log = True, "ValueError: not enough memory\n"
-    with pytest.raises(LauncherError, match="not enough memory"):
+    docker.exit_on_logs, docker.log = True, "ValueError: not enough memory\nINFO bye\n"
+    with pytest.raises(LauncherError, match="not enough memory") as failed:
         launcher.wait(EMBED, 8010)
+    assert "bye" not in str(failed.value) and docker.followed == [EMBED]
+
+
+def test_wait_reports_the_last_lines_when_none_names_an_error(docker: FakeDocker) -> None:
+    launcher = make_launcher(docker, ready=not_ready)
+    launcher.up([server("embed-8b")], wait=False)
+    docker.exit_on_logs, docker.log = True, "Killed\n"
+    with pytest.raises(LauncherError, match="Killed"):
+        launcher.wait(EMBED, 8010)
+
+
+def test_a_followed_log_keeps_what_was_printed_before_the_command_ended() -> None:
+    log = FollowedLog([sys.executable, "-c", "import sys; print('boom', file=sys.stderr)"])
+    try:
+        assert "boom" in log.read()
+    finally:
+        log.close()
+
+
+def test_closing_a_followed_log_ends_its_command() -> None:
+    log = FollowedLog([sys.executable, "-c", "import time; time.sleep(60)"])
+    assert log.read(timeout_s=0) == ""
+    log.close()
 
 
 def test_wait_times_out_and_leaves_the_server(docker: FakeDocker) -> None:

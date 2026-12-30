@@ -171,10 +171,12 @@ again. `docker logs -f aie-local-llm-<name>` follows its log.
 ### Memory settings
 
 DGX Spark's CPU and GPU share one memory pool. `config/models.yaml` states each model's need in GiB
-(`gpu_gib`, `host_gib`), and the launcher turns `gpu_gib` into vLLM's `--gpu-memory-utilization` or
-SGLang's `--mem-fraction-static`, a fraction of the **whole machine's** memory. Change it for one start
-with `--memory GIB` or the `*_GPU_MEMORY_UTILIZATION` variable. llama.cpp allocates its KV cache up front,
-from its context length.
+(`gpu_gib`, `host_gib`), and the launcher turns `gpu_gib` into the server's memory fraction. vLLM's
+`--gpu-memory-utilization` is a fraction of the **whole machine's** memory; SGLang's `--mem-fraction-static`
+is a fraction of what is **free when it starts**, so a printed SGLang command is right only while the free
+memory stays as it was. It measures after loading its own libraries, which the launcher allows for (`startup_gib`). Change the memory for one start with `--memory GIB` or the
+`*_GPU_MEMORY_UTILIZATION` variable (`SGLANG_MEM_FRACTION_STATIC` for `docker/sglang/run.sh`). llama.cpp
+allocates its KV cache up front, from its context length.
 
 The fraction sizes the KV cache; it is not a cap on everything a server takes. The embedders and rerankers
 have no KV cache, and their memory grows with the requests they get (see

@@ -19,7 +19,7 @@ ROLES: tuple[Role, ...] = get_args(Role)
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 # Merged over the template's mapping; every other setting replaces the template's.
-_MERGED = ("flags", "text_only_flags", "env")
+_MERGED = ("flags", "text_only_flags", "env", "memory")
 
 
 class _Strict(BaseModel):
@@ -45,6 +45,8 @@ class MemoryNeed(_Strict):
     gpu_gib: float = Field(gt=0)
     host_gib: float = Field(ge=0)
     min_gpu_gib: float | None = Field(default=None, gt=0)
+    startup_gib: float = Field(default=0, ge=0)
+    """Memory a server takes before it measures what is free. Only SGLang's sizing needs it."""
 
 
 class Reserve(_Strict):

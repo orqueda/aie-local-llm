@@ -33,8 +33,12 @@ class Server:
     """``None`` until the launcher works it out from ``gpu_memory_utilization``."""
     host_gib: float
     min_gpu_gib: float | None = None
+    startup_gib: float = 0.0
     gpu_memory_utilization: str | None = None
-    """``None`` until the launcher works it out from ``gpu_gib``, unless a variable gave it."""
+    """``None`` until the launcher works it out from ``gpu_gib``, unless a variable gave it.
+
+    For SGLang it stays ``None``: see ``Launcher.sized``.
+    """
     max_num_seqs: int | None = None
     draft_tokens: int = 0
     chat_template: bool = False
@@ -194,6 +198,7 @@ def resolve(
         gpu_gib=gpu_gib,
         host_gib=memory.host_gib,
         min_gpu_gib=memory.min_gpu_gib,
+        startup_gib=memory.startup_gib,
         gpu_memory_utilization=flag_override,
         max_num_seqs=entry.max_num_seqs,
         draft_tokens=int(draft),

@@ -1,7 +1,9 @@
-"""Starting a model for a request that asks, and stopping idle ones to make room for it.
+"""Starting a model for a request that asks, and stopping models.
 
 A model is started through the launcher, so its memory check and queue apply, and nothing is
-downloaded. Only containers the gateway started itself are ever stopped, and only idle ones.
+downloaded. On its own the gateway stops only containers it started itself, and only idle ones,
+to make room. Use means requests through the gateway: a client on a model's own port is not seen.
+Any model is stopped, however it was started, when a request says to.
 """
 
 from __future__ import annotations
@@ -14,16 +16,19 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from typing import Any
 
-import httpx
-
 from app.aux_models.config import Server, resolve
 from app.aux_models.launcher import Launcher, LauncherError
 from app.aux_models.memory import Account, Need
 from app.core.catalogue import Catalogue
-from app.services.errors import CannotStart, GatewayError, ModelStarting
-from app.services.reverse_proxy import root_url
+from app.services.errors import (
+    CannotStart,
+    CannotStop,
+    GatewayError,
+    ModelBusy,
+    ModelStarting,
+)
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("uvicorn.error")  # the log the server prints
 
 STARTED_BY = "gateway"
 RETRY_AFTER_S = 30
@@ -32,34 +37,7 @@ _LOAD_TIMEOUT_S = 3600.0
 # After a failed start, requests get the same answer for this long instead of another try.
 _FAILURE_COOLDOWN_S = 60.0
 _NOTE_TTL_S = 5.0
-# The requests a server says it is working on or holding.
-_REQUEST_METRICS = {
-    "vllm": ("vllm:num_requests_running", "vllm:num_requests_waiting"),
-    "sglang": ("sglang:num_running_reqs", "sglang:num_queue_reqs"),
-}
 _GONE = ("exited", "dead")
-
-
-def requests_in_server(url: str, runtime: str | None) -> float | None:
-    """Requests in a model server, from its ``/metrics``; ``None`` if it does not say.
-
-    Clients that call the server's own port are seen here, and only here.
-    """
-    names = _REQUEST_METRICS.get(runtime or "")
-    if not names:
-        return None
-    try:
-        response = httpx.get(f"{root_url(url)}/metrics", timeout=5)
-        response.raise_for_status()
-    except httpx.HTTPError:
-        return None
-    total, seen = 0.0, set()
-    for line in response.text.splitlines():
-        for name in names:
-            if line.startswith((f"{name}{{", f"{name} ")):
-                total += float(line.rsplit(" ", 1)[1])
-                seen.add(name)
-    return total if len(seen) == len(names) else None
 
 
 def choose(account: Account, need: Need, candidates: Sequence[str]) -> list[str] | None:
@@ -129,13 +107,11 @@ class Lifecycle:
         launcher: Launcher | None = None,
         *,
         note: Callable[[str, bool], None] = lambda name, up: None,
-        requests: Callable[[str, str | None], float | None] = requests_in_server,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._catalogue = catalogue
         self._launcher = launcher if catalogue else None
         self._note = note
-        self._requests = requests
         self._clock = clock
         # A model found running is taken to have been used when the gateway started.
         self._born = clock()
@@ -190,6 +166,8 @@ class Lifecycle:
     async def ensure(self, name: str) -> None:
         """Return once the model is ready. Requests that arrive during its start share it."""
         assert self._catalogue is not None
+        if name in self._stopping:
+            raise ModelBusy(f"'{name}' is being stopped. Try again shortly.")
         failed = self._failed.get(name)
         if failed and self._clock() - failed[0] < _FAILURE_COOLDOWN_S:
             raise failed[1]
@@ -278,7 +256,7 @@ class Lifecycle:
         return used if idle and not busy else None
 
     def _stoppable(self, but: str) -> list[str]:
-        """Models this gateway started that are ready and have no request in their server."""
+        """Models this gateway started that are ready and have been idle long enough."""
         launcher, catalogue = self._launcher, self._catalogue
         assert launcher is not None and catalogue is not None
         found = []
@@ -289,10 +267,7 @@ class Lifecycle:
                 continue
             if container.started_by != STARTED_BY or self._idle_since(name) is None:
                 continue
-            if launcher.state(container) != "running":
-                continue
-            url = f"http://127.0.0.1:{container.port}/v1"
-            if self._requests(url, entry.runtime) == 0:  # unknown counts as busy
+            if launcher.state(container) == "running":
                 found.append(name)
         return found
 
@@ -306,7 +281,10 @@ class Lifecycle:
         stoppable = await _off_loop(self._stoppable, server.name)
         # No await from here to the mark below, so no request can slip in between.
         since = {name: self._idle_since(name) for name in stoppable}
-        idle = sorted((n for n in stoppable if since[n] is not None), key=lambda n: since[n] or 0)
+        idle = sorted(
+            (n for n in stoppable if since[n] is not None and n not in self._stopping),
+            key=lambda n: since[n] or 0,
+        )
         chosen = choose(account, need, idle)
         if chosen is None:
             free = min(pool.free for pool in account.pools())
@@ -323,6 +301,43 @@ class Lifecycle:
             for name in chosen:
                 self._note(name, False)
             self._stopping.difference_update(chosen)
+
+    # ------------------------------------------------------------------------------------------
+    # Stopping on request
+    # ------------------------------------------------------------------------------------------
+
+    async def stop(self, names: Sequence[str]) -> list[str]:
+        """Stop these models' containers, whoever started them; return the names of those stopped.
+
+        Only for a request that says to. Requests the models are answering fail.
+        """
+        launcher = self._launcher
+        if launcher is None:
+            raise CannotStop("This gateway does not start or stop models.")
+        for name in names:
+            if name in self._starts:
+                raise ModelBusy(f"The gateway is starting '{name}'. Stop it once it is ready.")
+            if name in self._stopping:
+                raise ModelBusy(f"'{name}' is already being stopped.")
+        # No await from the checks to the mark, so no start or second stop can slip in between.
+        self._stopping.update(names)
+        found: list[str] = []
+        try:
+            containers = await _off_loop(launcher.containers, names)
+            found = sorted({c.model_name for c in containers})
+            if found:
+                logger.info("Stopping %s, as a request asked", ", ".join(found))
+                await _off_loop(launcher.down, found)
+        except (LauncherError, OSError) as exc:
+            logger.error("Stopping %s failed: %s", ", ".join(names), exc)
+            raise CannotStop("The model could not be stopped; see the gateway's log.") from exc
+        finally:
+            for name in found:
+                self._note(name, False)
+            self._stopping.difference_update(names)
+        for name in found:
+            self._failed.pop(name, None)
+        return found
 
     # ------------------------------------------------------------------------------------------
     # Saying why a model is not there

@@ -16,10 +16,12 @@ import math
 import os
 import socket
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 import httpx
 
@@ -39,10 +41,14 @@ GPU_LABEL = f"{LABEL}.gpu-gib"
 HOST_LABEL = f"{LABEL}.host-gib"
 # Set on containers a program started on its own, so that only those are ever stopped by it.
 STARTED_LABEL = f"{LABEL}.started-by"
+RUNTIME_LABEL = f"{LABEL}.runtime"
 # The benchmark reads the served template from here.
 TEMPLATE_DIR = REPO_ROOT / "docker/nemotron-rerank/.generated"
 # Where each runtime listens inside its container.
 _INSIDE_PORT = {"vllm": 8000, "sglang": 30000, "llamacpp": 8080}
+# How much of a failed server's log is read, and how much of one of its lines is reported.
+_LOG_BYTES = 200_000
+_LINE_CHARS = 500
 
 _TEMPLATE_SCRIPT = """
 import sys
@@ -81,6 +87,58 @@ def port_in_use(port: int) -> bool:
         return probe.connect_ex(("127.0.0.1", port)) == 0
 
 
+class Log(Protocol):
+    """A container's output, collected from when it was asked for."""
+
+    def read(self) -> str: ...
+
+    def close(self) -> None: ...
+
+
+class FollowedLog:
+    """What a command prints, kept in a file as it arrives.
+
+    ``--rm`` removes a failed container together with its log, so the log has to be followed
+    while the server starts.
+    """
+
+    def __init__(self, args: Sequence[str]) -> None:
+        self._file = tempfile.TemporaryFile()
+        self._process = subprocess.Popen(list(args), stdout=self._file, stderr=subprocess.STDOUT)
+
+    def read(self, timeout_s: float = 10) -> str:
+        """The end of the output, once the command has finished or ``timeout_s`` has passed."""
+        try:
+            self._process.wait(timeout_s)
+        except subprocess.TimeoutExpired:
+            pass
+        size = self._file.seek(0, os.SEEK_END)
+        self._file.seek(max(0, size - _LOG_BYTES))
+        return self._file.read().decode(errors="replace")
+
+    def close(self) -> None:
+        if self._process.poll() is None:
+            self._process.kill()
+            self._process.wait()
+        self._file.close()
+
+
+def follow_log(name: str) -> Log:
+    return FollowedLog(["docker", "logs", "--follow", name])
+
+
+def _why(log: str) -> str:
+    """The last lines that name an error, or else the last lines."""
+    lines = [line for line in log.splitlines() if line.strip()]
+    errors = [line for line in lines if "Error" in line]
+    return "\n".join(line[:_LINE_CHARS] for line in (errors or lines)[-5:])
+
+
+def _fraction(gib: float, of: float) -> str:
+    # Rounded up: a fraction a little too small can stop a server from starting.
+    return f"{math.ceil(gib / of * 10_000) / 10_000:g}"
+
+
 def healthy(port: int) -> bool:
     try:
         return httpx.get(f"http://127.0.0.1:{port}/health", timeout=2).status_code == 200
@@ -101,6 +159,7 @@ class Container:
     state: str
     ports: str
     started_by: str = ""
+    runtime: str = ""
 
 
 def _gib(text: str) -> float:
@@ -132,6 +191,7 @@ class Launcher:
         alive: Callable[[int], bool] = healthy,
         download: Callable[[str], bytes] = fetch,
         sleep: Callable[[float], None] = time.sleep,
+        follow: Callable[[str], Log] = follow_log,
         clock: Callable[[], float] = time.monotonic,
         offline: bool = False,
         started_by: str | None = None,
@@ -154,6 +214,7 @@ class Launcher:
         self._alive = alive
         self._fetch = download
         self._sleep = sleep
+        self._follow = follow
         self._clock = clock
         self.offline = offline
         self.started_by = started_by
@@ -202,23 +263,29 @@ class Launcher:
         return ref.read_text().strip() if ref.is_file() else None
 
     def sized(self, server: Server) -> Server:
-        """``server`` with both its memory in GiB and its fraction of the GPU's memory."""
-        if server.gpu_gib is not None and server.gpu_memory_utilization is not None:
+        """``server`` with its memory in GiB and, for vLLM, its fraction of the GPU's memory.
+
+        SGLang takes its fraction of the memory it finds free while starting, not of all of it, so
+        that one is worked out as the command is built.
+        """
+        free_based = server.runtime == "sglang"
+        if server.gpu_gib is not None and (server.gpu_memory_utilization or free_based):
             return server
-        total = self._memory().gpu_total
+        memory = self._memory()
         if server.gpu_memory_utilization is not None:
-            gib = float(server.gpu_memory_utilization) * total
+            of = memory.free_as_measured(server.startup_gib) if free_based else memory.gpu_total
+            gib = float(server.gpu_memory_utilization) * of
             return dataclasses.replace(server, gpu_gib=round(gib, 1))
         assert server.gpu_gib is not None
-        # Rounded up: a fraction a little too small can stop a server from starting.
-        fraction = math.ceil(server.gpu_gib / total * 10_000) / 10_000
-        return dataclasses.replace(server, gpu_memory_utilization=f"{fraction:g}")
+        fraction = _fraction(server.gpu_gib, memory.gpu_total)
+        return dataclasses.replace(server, gpu_memory_utilization=fraction)
 
     def _labels(self, server: Server) -> list[str]:
         labels = {
             NAME_LABEL: server.name,
             MODEL_LABEL: server.served_model,
             ROLE_LABEL: server.role,
+            RUNTIME_LABEL: server.runtime,
             PORT_LABEL: server.port,
             GPU_LABEL: f"{server.gpu_gib:g}",
             HOST_LABEL: f"{server.host_gib:g}",
@@ -295,7 +362,13 @@ class Launcher:
         args = ["python3", "-m", "sglang.launch_server", "--model-path", server.model]
         args += ["--host", "0.0.0.0", "--port", str(_INSIDE_PORT["sglang"])]
         args += ["--context-length", str(server.max_model_len)]
-        args += ["--mem-fraction-static", str(server.gpu_memory_utilization)]
+        fraction = server.gpu_memory_utilization
+        if fraction is None:
+            assert server.gpu_gib is not None  # sized
+            free = self._memory().free_as_measured(server.startup_gib)
+            # All of it where that is not enough, as with --force.
+            fraction = _fraction(server.gpu_gib, free) if server.gpu_gib < free else "1"
+        args += ["--mem-fraction-static", fraction]
         if server.revision:
             args += ["--revision", server.revision]
         return args + flag_args(server.flags)
@@ -530,6 +603,7 @@ class Launcher:
             "{{.State}}",
             "{{.Ports}}",
             f'{{{{.Label "{STARTED_LABEL}"}}}}',
+            f'{{{{.Label "{RUNTIME_LABEL}"}}}}',
         ]
         filters = ["--filter", f"label={NAME_LABEL}"]
         out = self._docker("ps", "-a", *filters, "--format", "\t".join(fields))
@@ -686,32 +760,28 @@ class Launcher:
     def wait(self, name: str, port: int, timeout_s: float = 600, interval_s: float = 5) -> float:
         """Return once the server answers; report the log if the container exits first."""
         started = time.time()
-        log = ""
-        while True:
-            try:
-                seconds = self._ready(
-                    f"http://127.0.0.1:{port}/v1", started, interval_s, min(2.0, interval_s)
-                )
-            except (TimeoutError, httpx.HTTPError):
-                pass
-            else:
-                self.echo(f"{name} is ready after {seconds:.0f} s")
-                return seconds
-            # --rm removes a failed container with its log, so keep the last lines seen.
-            proc = self._run(["docker", "logs", "--tail", "400", name], show=False)
-            if proc.returncode == 0:
-                log = (proc.stdout or "") + (proc.stderr or "")
-            running = self._docker("ps", "-q", "--filter", f"name=^{name}$").strip()
-            if not running:
-                errors = [line for line in log.splitlines() if "Error" in line]
-                raise LauncherError(
-                    f"{name} exited before it was ready:\n" + "\n".join(errors[-5:])
-                )
-            if time.time() - started > timeout_s:
-                raise LauncherError(
-                    f"{name} is not ready after {timeout_s:.0f} s and is still starting "
-                    f"(a first download can take longer). See: docker logs -f {name}"
-                )
+        log = self._follow(name)
+        try:
+            while True:
+                try:
+                    seconds = self._ready(
+                        f"http://127.0.0.1:{port}/v1", started, interval_s, min(2.0, interval_s)
+                    )
+                except (TimeoutError, httpx.HTTPError):
+                    pass
+                else:
+                    self.echo(f"{name} is ready after {seconds:.0f} s")
+                    return seconds
+                running = self._docker("ps", "-q", "--filter", f"name=^{name}$").strip()
+                if not running:
+                    raise LauncherError(f"{name} exited before it was ready:\n{_why(log.read())}")
+                if time.time() - started > timeout_s:
+                    raise LauncherError(
+                        f"{name} is not ready after {timeout_s:.0f} s and is still starting "
+                        f"(a first download can take longer). See: docker logs -f {name}"
+                    )
+        finally:
+            log.close()
 
     def down(self, names: Sequence[str] | None = None) -> list[str]:
         """Stop this launcher's containers; return their names."""

@@ -1,6 +1,6 @@
-"""Model lists and health."""
+"""Model lists, stopping and health."""
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 class ModelObject(BaseModel):
@@ -33,6 +33,20 @@ class ModelInfoRow(BaseModel):
 
 class ModelInfoResponse(BaseModel):
     data: list[ModelInfoRow]
+
+
+class StopRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model: str
+    """An alias, an entry's name or a model id."""
+
+
+class StopResponse(BaseModel):
+    model: str
+    """As it was asked for."""
+    stopped: list[str]
+    """The entries whose container was stopped; empty if none was running."""
 
 
 class RunningModel(BaseModel):

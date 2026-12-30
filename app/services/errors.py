@@ -69,6 +69,20 @@ class CannotStart(GatewayError):
     code = "model_start_failed"
 
 
+class ModelBusy(GatewayError):
+    """A start or a stop of the model is under way, so it cannot be stopped or started now."""
+
+    status_code = 409
+    type = "invalid_request_error"
+    code = "model_busy"
+
+
+class CannotStop(GatewayError):
+    status_code = 503
+    type = "service_unavailable_error"
+    code = "model_stop_failed"
+
+
 class UpstreamRejected(GatewayError):
     """The model server refused the request; its status and reason are passed on."""
 

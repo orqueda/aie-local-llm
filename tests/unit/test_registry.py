@@ -7,10 +7,12 @@ from concurrent.futures import ThreadPoolExecutor
 import httpx
 import pytest
 
+from app.aux_models.launcher import Container, LauncherError
 from app.core.catalogue import get_catalogue
 from app.services.errors import BadRequest, ModelNotRunning, UnknownModel
 from app.services.health import Prober, answers
-from app.services.registry import ContainerNames, Registry
+from app.services.registry import Registrations, Registry
+from tests.fake_launcher import container
 
 
 def registry(up: set[str]) -> Registry:
@@ -20,7 +22,10 @@ def registry(up: set[str]) -> Registry:
     urls = {
         f"http://127.0.0.1:{port}{path}" for port in ports for path in ("/health", "/v1/models")
     }
-    return Registry.from_catalogue(catalogue, Prober(urls.__contains__, ttl_s=0), set)
+    containers = [container(catalogue, name) for name in up]
+    return Registry.from_catalogue(
+        catalogue, Prober(urls.__contains__, ttl_s=0), Registrations(lambda: containers, ttl_s=0)
+    )
 
 
 def test_sglang_servers_are_probed_on_their_model_list() -> None:
@@ -66,19 +71,82 @@ def test_running_is_listed_by_role() -> None:
     assert reg.running("rerank") == []
 
 
-def test_container_names_are_read_briefly_cached() -> None:
+def unlisted(name: str, port: str, role: str = "chat", runtime: str = "vllm") -> Container:
+    return Container(
+        f"aie-local-llm-{name}",
+        name,
+        f"org/{name}",
+        role,
+        port,
+        "4",
+        "1",
+        "running",
+        "",
+        "",
+        runtime,
+    )
+
+
+def test_a_container_registers_its_model_and_port() -> None:
+    catalogue = get_catalogue()
+    up = [container(catalogue, "qwen3.5-9b", port=8500), unlisted("other", "8000")]
+    probed: list[str] = []
+
+    def get(url: str) -> bool:
+        probed.append(url)
+        return True
+
+    reg = Registry.from_catalogue(catalogue, Prober(get, ttl_s=0), Registrations(lambda: up))
+    # On the port it was started with, under its alias and the catalogue's settings.
+    found = reg.resolve("chat-main", ["chat"]).model
+    assert found.url == "http://127.0.0.1:8500/v1"
+    assert probed == ["http://127.0.0.1:8500/health"]
+    # A model the catalogue does not list, by name or id; port 8000 is not taken for the default.
+    assert reg.resolve("org/other", ["chat"]).model.url == "http://127.0.0.1:8000/v1"
+    assert [m.name for m in reg.running("chat")] == ["qwen3.5-9b", "other"]
+    assert {item.name: item.status for item in reg.listing()}["other"] == "running"
+
+
+def test_an_unregistered_local_model_is_not_running_even_if_its_port_answers() -> None:
+    reg = Registry.from_catalogue(
+        get_catalogue(), Prober(lambda url: True, ttl_s=0), Registrations(list)
+    )
+    with pytest.raises(ModelNotRunning):
+        reg.resolve("chat-main", ["chat"])
+    assert {item.status for item in reg.listing()} == {"stopped"}
+
+
+def test_stopping_the_container_removes_the_model() -> None:
+    up = [unlisted("other", "8500", runtime="sglang")]
+    registrations = Registrations(lambda: up, ttl_s=60)
+    reg = Registry.from_catalogue(get_catalogue(), Prober(lambda url: True), registrations)
+    assert reg.resolve("other", ["chat"]).model.probe_url == "http://127.0.0.1:8500/v1/models"
+    up.clear()
+    reg.note("other", False)
+    with pytest.raises(UnknownModel):
+        reg.resolve("other", ["chat"])
+
+
+def test_registrations_are_kept_briefly_and_survive_a_failed_read() -> None:
     now = [0.0]
-    calls: list[int] = []
+    reads: list[int] = []
+    gone = unlisted("gone", "8501")
+    gone.state = "exited"
 
-    def names() -> set[str]:
-        calls.append(1)
-        return {"a"}
+    def read() -> list[Container]:
+        reads.append(1)
+        if len(reads) == 2:
+            raise LauncherError("docker ps failed")
+        return [unlisted("a", "8500"), gone]
 
-    cached = ContainerNames(names, ttl_s=3, clock=lambda: now[0])
-    assert cached() == {"a"} == cached()
+    registrations = Registrations(read, ttl_s=3, clock=lambda: now[0])
+    assert [c.model_name for c in registrations()] == ["a"]
+    assert [c.model_name for c in registrations()] == ["a"]
     now[0] = 3
-    cached()
-    assert len(calls) == 2
+    assert [c.model_name for c in registrations()] == ["a"]
+    registrations.forget()
+    registrations()
+    assert len(reads) == 3
 
 
 def test_probe_results_are_kept_briefly() -> None:

@@ -91,8 +91,8 @@ def test_bad_fallbacks_are_rejected(models: dict[str, Any], message: str) -> Non
         Catalogue.model_validate({"memory": {"reserve_gib": 8}, "models": models})
 
 
-def test_nothing_starts_on_request_unless_it_says_so() -> None:
+def test_every_model_can_start_on_request_but_only_when_asked() -> None:
     catalogue = get_catalogue()
     assert not catalogue.gateway.auto_start
-    assert [n for n, e in catalogue.models.items() if e.auto_start] == ["embed-8b"]
+    assert all(entry.auto_start for entry in catalogue.models.values() if entry.runtime)
     assert not any(entry.fallbacks for entry in catalogue.models.values())
