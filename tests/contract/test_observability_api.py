@@ -15,11 +15,13 @@ from opentelemetry.trace import StatusCode
 from prometheus_client.parser import text_string_to_metric_families
 
 from app.api.middleware import GatewayMiddleware
+from app.core.catalogue import RateLimit
 from app.main import app
-from app.services.auth import Access
+from app.services.auth import Access, digest
 from app.services.host_metrics import MemoryMetrics, Sample
+from app.services.rate_limiter import RateLimiter
 from app.services.telemetry import Telemetry
-from tests.conftest import BASE_URL
+from tests.conftest import BASE_URL, Servers
 
 CHAT = {"model": "chat-main", "messages": [{"role": "user", "content": "private question"}]}
 PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n0000").decode()
@@ -312,6 +314,7 @@ def test_a_client_that_leaves_ends_its_span() -> None:
     async def nothing(*args: Any) -> Any:
         return None
 
+    state = {"telemetry": traced.telemetry, "access": Access(), "limiter": RateLimiter()}
     scope = {
         "type": "http",
         "method": "POST",
@@ -320,13 +323,91 @@ def test_a_client_that_leaves_ends_its_span() -> None:
         "app": type(
             "App",
             (),
-            {"state": type("State", (), {"telemetry": traced.telemetry, "access": Access()})},
+            {"state": type("State", (), state)},
         ),
     }
     asyncio.run(GatewayMiddleware(cut_off)(scope, nothing, nothing))
 
     assert traced.attributes["gateway.client_disconnected"] is True
     assert traced.attributes["http.response.status_code"] == 200
+
+
+def test_the_span_names_the_key_and_says_when_it_was_throttled(
+    client: TestClient, traced: Traced, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AIE_INFERENCE_KEY_HASHES", f"ingest:{digest('a-key')}")
+    limits = {"ingest": RateLimit(tokens_per_minute=10)}
+    monkeypatch.setattr(app.state, "limiter", RateLimiter(limits, lambda: 0.0))
+    headers = {"Authorization": "Bearer a-key"}
+    long = CHAT | {"max_tokens": 10}
+
+    assert client.post("/v1/chat/completions", json=long, headers=headers).status_code == 200
+    assert client.post("/v1/chat/completions", json=long, headers=headers).status_code == 429
+
+    served, refused = (dict(span.attributes or {}) for span in traced.spans)
+    assert served["enduser.id"] == refused["enduser.id"] == "ingest"
+    assert "gateway.throttled" not in served
+    assert refused["gateway.throttled"] is True
+    assert refused["error.type"] == "rate_limit_exceeded"
+    assert refused["http.response.status_code"] == 429
+
+
+def test_a_request_refused_for_their_number_is_traced_and_counted(
+    client: TestClient, traced: Traced, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AIE_INFERENCE_KEY_HASHES", f"ingest:{digest('a-key')}")
+    limits = {"ingest": RateLimit(requests_per_minute=1)}
+    monkeypatch.setattr(app.state, "limiter", RateLimiter(limits, lambda: 0.0))
+    headers = {"Authorization": "Bearer a-key"}
+    for _ in range(2):
+        client.post("/v1/chat/completions", json=CHAT, headers=headers)
+
+    attributes = dict(traced.spans[-1].attributes or {})
+    assert attributes["gateway.throttled"] is True
+    counted = traced.telemetry.registry.get_sample_value(
+        "gateway_requests_total", {"endpoint": "chat", "role": "chat", "status": "429"}
+    )
+    assert counted == 1
+
+
+def test_a_parsed_page_is_counted_on_its_span(client: TestClient, traced: Traced) -> None:
+    client.post("/v1/parse", json={"model": "parser", "image_base64": PNG})
+    assert traced.attributes["parse.pages"] == 1
+
+
+INCOMING = "00-" + "a" * 32 + "-" + "b" * 16 + "-01"
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/v1/chat/completions", CHAT),
+        ("/v1/chat/completions", CHAT | {"stream": True}),
+        ("/v1/rerank", RERANK),
+        ("/v1/parse", {"model": "parser", "image_base64": PNG}),
+    ],
+)
+def test_the_model_server_joins_the_trace(
+    client: TestClient, traced: Traced, servers: Servers, path: str, body: dict[str, Any]
+) -> None:
+    client.post(path, json=body, headers={"traceparent": INCOMING})
+
+    context = traced.span.context
+    assert context
+    expected = f"00-{'a' * 32}-{context.span_id:016x}-01"
+    assert servers.headers
+    assert {sent.get("traceparent") for sent in servers.headers} == {expected}
+
+
+def test_without_an_exporter_the_callers_traceparent_is_passed_on(
+    client: TestClient, servers: Servers
+) -> None:
+    client.post("/v1/chat/completions", json=CHAT, headers={"traceparent": INCOMING})
+    client.post("/v1/chat/completions", json=CHAT)
+
+    first, second = servers.headers
+    assert first["traceparent"] == INCOMING
+    assert "traceparent" not in second
 
 
 def test_startup_reads_the_environment_and_leaves_the_frameworks_telemetry_off(

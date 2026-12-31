@@ -3,6 +3,7 @@ from functools import lru_cache
 from fastapi import Request
 
 from app.core.catalogue import Gateway, get_catalogue
+from app.services.auth import Caller
 from app.services.errors import Forbidden
 from app.services.lifecycle import Lifecycle
 from app.services.registry import Registry
@@ -31,5 +32,6 @@ def get_settings() -> Gateway:
 
 def require_admin(request: Request) -> None:
     """For routes that change what is running. The middleware says what the request's key allows."""
-    if getattr(request.state, "key_scope", None) != "admin":
+    caller: Caller | None = getattr(request.state, "caller", None)
+    if caller is None or caller.scope != "admin":
         raise Forbidden("This needs a key with the admin scope.")

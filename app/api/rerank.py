@@ -52,4 +52,14 @@ async def rerank_documents(
             meta=RerankMeta(tokens=RerankTokens(input_tokens=tokens)),
         )
 
-    return await forward.serve(request, registry, lifecycle, payload.model, ("rerank",), attempt)
+    # The server reads the query with each document.
+    pairs = [[payload.query, text] for text in texts]
+    return await forward.serve(
+        request,
+        registry,
+        lifecycle,
+        payload.model,
+        ("rerank",),
+        attempt,
+        sent=lambda _: {"input": pairs},
+    )

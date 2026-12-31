@@ -98,3 +98,11 @@ class Forbidden(GatewayError):
 
     status_code = 403
     type = "permission_error"
+
+
+class RateLimited(GatewayError):
+    """The key's allowance for the minute is used up."""
+
+    status_code = 429
+    type = "rate_limit_error"
+    code = "rate_limit_exceeded"

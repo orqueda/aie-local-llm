@@ -53,6 +53,13 @@ class Reserve(_Strict):
     reserve_gib: float = Field(ge=0)
 
 
+class RateLimit(_Strict):
+    """What one key label may use in a minute. A figure left out is not limited."""
+
+    requests_per_minute: int | None = Field(default=None, gt=0)
+    tokens_per_minute: int | None = Field(default=None, gt=0)
+
+
 class Gateway(_Strict):
     """Where the gateway listens and how it talks to the model servers."""
 
@@ -77,6 +84,8 @@ class Gateway(_Strict):
         default_factory=list
     )
     """Web origins, besides the gateway's own, whose requests are accepted."""
+    rate_limits: dict[str, RateLimit] = Field(default_factory=dict)
+    """By key label."""
 
 
 class Alias(_Strict):

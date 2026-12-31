@@ -49,6 +49,15 @@ class Key:
 
 
 @dataclass(frozen=True)
+class Caller:
+    """A request that is let in."""
+
+    scope: Scope
+    label: str | None = None
+    """The label of its key; ``None`` where no key was asked for."""
+
+
+@dataclass(frozen=True)
 class Refusal:
     status: int
     message: str
@@ -170,10 +179,10 @@ class Access:
         host: str,
         origin: str | None,
         authorization: str,
-    ) -> Scope | Refusal:
-        """What the request may do, or why it is refused."""
+    ) -> Caller | Refusal:
+        """Who is calling and what they may do, or why the request is refused."""
         if path in OPEN_PATHS:
-            return "infer"
+            return Caller("infer")
         if host_name(host) not in self.hosts:
             return Refusal(
                 400,
@@ -192,11 +201,11 @@ class Access:
         if not keys:
             if self.require_auth or not _arrived_locally(server):
                 return Refusal(401, "A valid API key is required.", "authentication_error")
-            return "admin"
+            return Caller("admin")
         kind, _, token = authorization.partition(" ")
         key = find(keys, token) if kind.lower() == "bearer" else None
         if key is None:
             return Refusal(401, "A valid API key is required.", "authentication_error")
         if key.scope == "metrics" and path != "/metrics":
             return Refusal(403, "This key only reads /metrics.", "permission_error")
-        return key.scope
+        return Caller(key.scope, key.label)

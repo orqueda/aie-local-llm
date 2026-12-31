@@ -16,6 +16,7 @@ from typing import Any
 
 import anyio
 import httpx
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from app.services.errors import (
     GatewayError,
@@ -103,10 +104,12 @@ class Proxy:
         self, url: str, body: Mapping[str, Any], *, stream: bool = False
     ) -> httpx.Response:
         """A successful response. With ``stream``, its body is unread and the caller closes it."""
+        headers: dict[str, str] = {}
+        TraceContextTextMapPropagator().inject(headers)  # nothing if no trace is current
         for attempt in range(1, self._attempts + 1):
             last = attempt == self._attempts
             try:
-                request = self.client.build_request("POST", url, json=body)
+                request = self.client.build_request("POST", url, json=body, headers=headers)
                 response = await self.client.send(request, stream=stream)
             except _UNREACHED as exc:
                 logger.warning("Could not reach %s: %r", url, exc)

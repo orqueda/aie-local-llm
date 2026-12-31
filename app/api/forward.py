@@ -1,6 +1,6 @@
 """Resolve a request's model, fill in its default parameters and send it on."""
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from fastapi import Request, Response
@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
+from app.services.auth import Caller
 from app.services.errors import (
     GatewayError,
     ModelNotRunning,
@@ -16,6 +17,7 @@ from app.services.errors import (
     UpstreamTimedOut,
 )
 from app.services.lifecycle import Lifecycle
+from app.services.rate_limiter import RateLimiter, estimate
 from app.services.registry import Model, Registry, Resolved
 from app.services.reverse_proxy import Proxy, relay, with_defaults
 from app.services.telemetry import RequestRecord
@@ -32,6 +34,28 @@ def _asked_to_start(request: Request) -> bool:
     return given.strip().lower() == "true"
 
 
+# The request as it would be sent, given the defaults of the entry and the alias.
+Asked = Callable[[Mapping[str, Any]], Mapping[str, Any]]
+
+
+def asked(payload: BaseModel) -> Asked:
+    """``Asked`` for a request that is forwarded as it came."""
+    return lambda defaults: with_defaults(payload.model_dump(exclude_unset=True), defaults)
+
+
+def _reserve(request: Request, resolved: Resolved, sent: Asked) -> None:
+    """Hold the tokens this request is expected to use, if its key is limited."""
+    caller: Caller | None = getattr(request.state, "caller", None)
+    limiter: RateLimiter = request.app.state.limiter
+    if caller is None or not limiter.limits_tokens(caller.label):
+        return
+    endpoint = record_of(request).endpoint
+    generates = endpoint is not None and endpoint.kind in ("LLM", "TOOL")
+    expected = estimate(sent(resolved.default_params), generates=generates)
+    # Settled by the middleware when the response ends.
+    request.state.reservation = limiter.reserve(caller.label, expected)
+
+
 async def serve[T](
     request: Request,
     registry: Registry,
@@ -39,6 +63,8 @@ async def serve[T](
     requested: str,
     roles: Sequence[str],
     attempt: Callable[[Resolved], Awaitable[T]],
+    *,
+    sent: Asked,
 ) -> T:
     """Answer with the requested model: ``attempt`` sends the request to the server it is given.
 
@@ -48,6 +74,8 @@ async def serve[T](
     record = record_of(request)
     record.requested(requested)
     named = registry.fitting(requested, roles)
+    # Before anything is started or sent.
+    _reserve(request, registry.resolved(requested, named[0]), sent)
     releases: list[Callable[[], None]] = []
     # Released by the middleware once the response, streamed ones included, has ended.
     request.state.releases = releases
@@ -63,8 +91,10 @@ async def serve[T](
         releases.append(release)
         request.state.model = model
         record.served(model.name, model.model, model.role)
+        record.sent = True
         try:
-            return await attempt(registry.resolved(requested, model))
+            with record.current():
+                return await attempt(registry.resolved(requested, model))
         except GatewayError:
             release()
             raise

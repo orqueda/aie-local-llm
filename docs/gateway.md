@@ -245,6 +245,7 @@ Errors have the OpenAI shape, `{"error": {"message", "type", "param", "code"}}`:
 | 403 | the key lacks the scope, or an unlisted `Origin`: see [Access](#access) |
 | 404 | no such model |
 | 409 | `model_busy`: the model is being started or stopped |
+| 429 | `rate_limit_exceeded`: see [Rate limits](#rate-limits) |
 | 503 | the model is not there: see the codes below |
 | 502 | the model server could not be reached or failed; see `docker logs` |
 
@@ -309,6 +310,42 @@ curl http://127.0.0.1:9100/v1/models -H "Authorization: Bearer $AIE_KEY_INGEST"
 
 **Set a key if anything else runs on this machine.** Without one, any program here can make the gateway start
 models, since every model has `auto_start`, and stop any of them.
+
+### Rate limits
+
+A key can be held to a number of requests and of tokens per minute, listed by its label in
+`config/models.yaml`. A label that is not listed is unlimited, and so is a gateway without keys.
+
+```yaml
+gateway:
+  rate_limits:
+    ingest: {requests_per_minute: 120, tokens_per_minute: 250000}
+    gateway-api-key: {requests_per_minute: 60}   # the label of GATEWAY_API_KEY
+```
+
+Each allowance starts full and refills continuously, so a minute's worth can be used at once. Restarting the
+gateway fills them again. The gateway warns at start about a label that no key has.
+
+**Requests** to a model are counted as they arrive, whether or not they then succeed. Model lists, health,
+metrics and stop requests are not counted.
+
+**Tokens** are only known once the model has answered, so an estimate is held when a request arrives:
+
+- the prompt, at about four characters a token, plus 1,024 for each image;
+- for chat, completions and parsing, the longest answer it may get: `max_completion_tokens` or `max_tokens`
+  (1,024 if neither is set), for each of `n` choices and each prompt of a batch. A parse request holds the
+  parser's own limit, 8,744 unless its entry sets another, so allow about 10,000 tokens for each page in flight.
+
+When the response ends, the estimate is replaced by the server's own count. A request that fails, or reaches no
+model, costs no tokens. If the client leaves part way through a stream, the estimated prompt and the pieces
+already streamed are counted. Where a server reports no count, the estimate of the prompt stands.
+
+A request expected to use more than a whole minute's allowance is let in when the allowance is full; what it
+really uses is then taken, and later requests wait until that is made up. **Set `max_tokens` when tokens are
+limited**: without it a request can write far more than the 1,024 held for it.
+
+A refused request gets a 429 with `Retry-After` (seconds) and, for each limit the key has,
+`X-RateLimit-Limit-Requests` / `-Tokens` and `X-RateLimit-Remaining-Requests` / `-Tokens`.
 
 ### Web pages
 

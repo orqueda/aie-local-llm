@@ -27,4 +27,12 @@ async def system_one(
         url = f"{resolved.model.url}/systemone"
         return await forward.send(proxy, url, body, "answers", record)
 
-    return await forward.serve(request, registry, lifecycle, payload.model, ("decision",), attempt)
+    return await forward.serve(
+        request,
+        registry,
+        lifecycle,
+        payload.model,
+        ("decision",),
+        attempt,
+        sent=forward.asked(payload),
+    )

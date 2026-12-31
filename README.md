@@ -252,7 +252,8 @@ Set an API key if anything else runs on the machine; without one the gateway is 
 uv run python -m app.keys new NAME     # written to .env, not printed; --scope admin may also stop models
 ```
 
-See [Access](docs/gateway.md#access) for scopes and the checks on browser requests.
+See [Access](docs/gateway.md#access) for scopes and the checks on browser requests. A key can also be held to
+a number of [requests and tokens per minute](docs/gateway.md#rate-limits).
 
 ## Running the UI
 

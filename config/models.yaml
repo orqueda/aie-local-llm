@@ -49,6 +49,8 @@ gateway:
   require_auth: false  # true: do not start without a key, even on a loopback address
   allowed_hosts: [127.0.0.1, localhost, "::1"]
   allowed_origins: []  # web origins, besides the gateway's own, that may send requests
+  # Per key label and minute; a label not listed is unlimited (docs/gateway.md, "Rate limits").
+  rate_limits: {}  # for example {batch: {requests_per_minute: 120, tokens_per_minute: 250000}}
 
 aliases:
   chat-main: {model: qwen3.5-9b}

@@ -13,15 +13,24 @@ from __future__ import annotations
 import json
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from opentelemetry import context as otel_context
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor, SpanExporter
-from opentelemetry.trace import INVALID_SPAN, NoOpTracer, Span, StatusCode, Tracer
+from opentelemetry.trace import (
+    INVALID_SPAN,
+    NoOpTracer,
+    Span,
+    StatusCode,
+    Tracer,
+    set_span_in_context,
+)
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from prometheus_client import CollectorRegistry, Counter, Histogram, ProcessCollector
 
@@ -97,12 +106,28 @@ class RequestRecord:
         self.role = endpoint.role if endpoint else ""
         self.prompt_tokens: int | None = None
         self.completion_tokens: int | None = None
+        self.sent = False
+        """A model server was given the request."""
+        self.chunks = 0
+        """Streamed events with a choice: about one token each."""
         self.error: str | None = None
         self._answer: list[str] = []
         self._answer_chars = 0
 
     def set(self, attributes: Mapping[str, str | int | float | bool]) -> None:
         self.span.set_attributes(attributes)
+
+    @contextmanager
+    def current(self) -> Iterator[None]:
+        """Make this request's span the current one, so that model servers join its trace.
+
+        Without an exporter this is the caller's own ``traceparent``, if one was sent.
+        """
+        token = otel_context.attach(set_span_in_context(self.span))
+        try:
+            yield
+        finally:
+            otel_context.detach(token)
 
     def requested(self, name: str) -> None:
         self.set({"gateway.requested_model": name[:_MAX_HEADER]})
@@ -124,6 +149,18 @@ class RequestRecord:
     def failed(self, error_type: str) -> None:
         self.error = error_type
 
+    def tokens_used(self, status: int | None, prompt_estimate: int) -> int:
+        """What to count against the key's allowance once the response has ended.
+
+        The server's own figures if it gave them. Otherwise nothing for a request that failed or
+        never reached a model, and for one cut off part way, the prompt and what had been streamed.
+        """
+        if reported := (self.prompt_tokens or 0) + (self.completion_tokens or 0):
+            return reported
+        if not self.sent or (status is not None and status >= 400):
+            return 0
+        return prompt_estimate + self.chunks
+
     def content(self, side: str, value: Any) -> None:
         """Record the request (``input``) or the answer (``output``), if content is traced."""
         if not self.capture:
@@ -136,6 +173,8 @@ class RequestRecord:
 
     def event(self, event: bytes) -> None:
         """Read one server-sent event: the first token, the token counts, the text."""
+        if b'"choices"' in event:
+            self.chunks += 1
         if (
             self.first_token_at is not None
             and not self.capture
@@ -190,6 +229,8 @@ class RequestRecord:
             attributes["gateway.client_disconnected"] = True
         if self.error:
             attributes["error.type"] = self.error
+        if self.error == "rate_limit_exceeded":
+            attributes["gateway.throttled"] = True
         self.set(attributes)
         # The error's type only: a server's message can quote what was sent.
         self.span.set_status(StatusCode.ERROR if status >= 400 or self.error else StatusCode.OK)

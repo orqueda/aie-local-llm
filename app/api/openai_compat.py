@@ -35,7 +35,15 @@ async def chat_completions(
         url = f"{resolved.model.url}/chat/completions"
         return await forward.send(proxy, url, body, "choices", record, streamable=True)
 
-    return await forward.serve(request, registry, lifecycle, payload.model, CHAT_ROLES, attempt)
+    return await forward.serve(
+        request,
+        registry,
+        lifecycle,
+        payload.model,
+        CHAT_ROLES,
+        attempt,
+        sent=forward.asked(payload),
+    )
 
 
 @router.post("/completions", response_model=None)
@@ -53,7 +61,9 @@ async def completions(
         url = f"{resolved.model.url}/completions"
         return await forward.send(proxy, url, body, "choices", record, streamable=True)
 
-    return await forward.serve(request, registry, lifecycle, payload.model, ("chat",), attempt)
+    return await forward.serve(
+        request, registry, lifecycle, payload.model, ("chat",), attempt, sent=forward.asked(payload)
+    )
 
 
 def _formatted(body: dict[str, Any], input_format: str | None) -> dict[str, Any]:
@@ -94,4 +104,12 @@ async def embeddings(
         url = f"{resolved.model.url}/embeddings"
         return await forward.send(proxy, url, body, "data", record)
 
-    return await forward.serve(request, registry, lifecycle, payload.model, ("embed",), attempt)
+    return await forward.serve(
+        request,
+        registry,
+        lifecycle,
+        payload.model,
+        ("embed",),
+        attempt,
+        sent=forward.asked(payload),
+    )

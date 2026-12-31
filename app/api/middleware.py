@@ -1,4 +1,4 @@
-"""Who is let in, the headers that say what served a request, and its telemetry."""
+"""Who is let in and how often, the headers that say what served a request, and its telemetry."""
 
 import re
 import time
@@ -10,6 +10,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api.errors import error_response
 from app.services.auth import Refusal
+from app.services.errors import RateLimited
 
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
@@ -30,7 +31,9 @@ class GatewayMiddleware:
         request_id = given if _REQUEST_ID.match(given) else uuid.uuid4().hex
         state = scope.setdefault("state", {})
         telemetry = scope["app"].state.telemetry
-        record = telemetry.start(scope["method"], scope["path"], headers)
+        # As the routes see it, below a root path if the server was given one.
+        path = scope["path"].removeprefix(scope.get("root_path", ""))
+        record = telemetry.start(scope["method"], path, headers)
         record.set({"gateway.request_id": request_id})
         state["record"] = record
         status: int | None = None
@@ -56,8 +59,7 @@ class GatewayMiddleware:
             server = scope.get("server")
             # Before the body is read: a refused upload is never taken in.
             verdict = scope["app"].state.access.admit(
-                # As the routes see it, below a root path if the server was given one.
-                path=scope["path"].removeprefix(scope.get("root_path", "")),
+                path=path,
                 scheme=scope.get("scheme", "http"),
                 server=server[0] if server else None,
                 host=headers.get("host", ""),
@@ -68,7 +70,19 @@ class GatewayMiddleware:
                 refusal = error_response(verdict.status, verdict.message, verdict.type)
                 await refusal(scope, receive, annotate)
                 return
-            state["key_scope"] = verdict
+            state["caller"] = verdict
+            if verdict.label:
+                record.set({"enduser.id": verdict.label})
+            if record.endpoint:  # only requests to a model are limited
+                try:
+                    scope["app"].state.limiter.count_request(verdict.label)
+                except RateLimited as exc:
+                    record.failed(exc.code or exc.type)
+                    refusal = error_response(
+                        exc.status_code, exc.message, exc.type, exc.code, headers=exc.headers
+                    )
+                    await refusal(scope, receive, annotate)
+                    return
             await self.app(scope, receive, annotate)
         except ClientDisconnect:
             raise  # not a failure of the gateway or the model
@@ -80,6 +94,8 @@ class GatewayMiddleware:
             # Reached after the last chunk, and when a client leaves part way through.
             for release in state.get("releases", ()):
                 release()  # the model is no longer in use
+            if reservation := state.get("reservation"):
+                reservation.settle(record.tokens_used(status, reservation.estimate.prompt))
             telemetry.finish(
                 record,
                 status or 499,  # nothing was sent: the client left first

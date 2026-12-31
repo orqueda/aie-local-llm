@@ -14,9 +14,10 @@ from app.api.middleware import GatewayMiddleware
 from app.aux_models.launcher import Launcher
 from app.core.catalogue import get_catalogue
 from app.core.config import REPO_ROOT
-from app.services.auth import Access
+from app.services.auth import Access, configured_keys
 from app.services.host_metrics import MemoryMetrics
 from app.services.lifecycle import STARTED_BY, Lifecycle
+from app.services.rate_limiter import RateLimiter
 from app.services.reverse_proxy import Proxy, new_client
 from app.services.telemetry import Telemetry
 
@@ -48,6 +49,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "models. Create one with: uv run python -m app.keys new NAME"
         )
     app.state.access = access
+    if unknown := set(settings.rate_limits) - {key.label for key in configured_keys()}:
+        logger.warning(
+            "gateway.rate_limits names no configured key, so it limits nothing: %s",
+            ", ".join(sorted(unknown)),
+        )
+    app.state.limiter = RateLimiter(settings.rate_limits)
     app.state.lifecycle = _lifecycle()
     async with new_client(
         timeout_s=settings.timeout_seconds, max_connections=settings.max_connections
@@ -86,6 +93,8 @@ app = FastAPI(
 app.state.telemetry = Telemetry()
 # Replaced at startup with the settings of the catalogue.
 app.state.access = Access()
+# Replaced at startup with the limits of the catalogue; this one has none.
+app.state.limiter = RateLimiter()
 # Replaced at startup; this one starts no model.
 app.state.lifecycle = Lifecycle()
 app.add_middleware(GatewayMiddleware)

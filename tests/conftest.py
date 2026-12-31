@@ -107,6 +107,7 @@ class Servers:
         self.replies: list[httpx.Response | Exception] = []
         """Used first, in order, before the normal answers."""
         self.streams: list[Stream] = []
+        self.headers: list[httpx.Headers] = []
 
     @property
     def last(self) -> dict[str, Any]:
@@ -116,6 +117,7 @@ class Servers:
         body = json.loads(request.content)
         url = str(request.url)
         self.requests.append((url, body))
+        self.headers.append(request.headers)
         if self.replies:
             reply = self.replies.pop(0)
             if isinstance(reply, Exception):

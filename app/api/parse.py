@@ -1,5 +1,8 @@
 """One image in, Markdown or text out. Takes a file upload or JSON."""
 
+from collections.abc import Mapping
+from typing import Any
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
@@ -89,10 +92,15 @@ async def parse_image(
         record.usage(data.get("usage"))
         text, finish_reason = parse.page(data)
         record.content("output", text)
+        pages = [Page(index=0, markdown=text, finish_reason=finish_reason)]
+        record.set({"parse.pages": len(pages)})
         return ParseResponse(
-            model=model,
-            pages=[Page(index=0, markdown=text, finish_reason=finish_reason)],
-            usage_info=UsageInfo(pages_processed=1),
+            model=model, pages=pages, usage_info=UsageInfo(pages_processed=len(pages))
         )
 
-    return await forward.serve(request, registry, lifecycle, options.model, ("parse",), attempt)
+    def sent(defaults: Mapping[str, Any]) -> dict[str, Any]:
+        return parse.request_body("", image, options.output_format, dict(defaults), max_image)
+
+    return await forward.serve(
+        request, registry, lifecycle, options.model, ("parse",), attempt, sent=sent
+    )
