@@ -344,7 +344,9 @@ def stream_once(
             usage = chunk.usage
         if first is None and chunk.choices:
             delta = chunk.choices[0].delta
-            if delta.content or getattr(delta, "reasoning_content", None):
+            # Servers name a reasoning model's first tokens one way or the other.
+            thought = getattr(delta, "reasoning", None) or getattr(delta, "reasoning_content", None)
+            if delta.content or thought:
                 first = time.perf_counter()
     end = time.perf_counter()
     if usage is None:

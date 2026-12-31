@@ -142,8 +142,8 @@ def run(args: argparse.Namespace, catalogue: Catalogue, launcher: Launcher) -> N
     if args.command == "list":
         width = max(len(name) for name in catalogue.models)
         for name, entry in catalogue.models.items():
-            port = f"{entry.port}" if entry.port else "-"
-            print(f"{name:{width}}  {entry.role:8}  {port:5}  {entry.description}")
+            port = "socket" if entry.unix_socket else str(entry.port or "-")
+            print(f"{name:{width}}  {entry.role:8}  {port:6}  {entry.description}")
     elif args.command == "status":
         print("\n".join(launcher.status()))
     elif args.command == "check":

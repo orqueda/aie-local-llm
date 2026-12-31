@@ -119,12 +119,14 @@ server had already sent them.
 
 Prometheus also scrapes each model server's own `/metrics` (vLLM and SGLang), labelled with the entry name,
 so the dashboard shows running and waiting requests and KV cache use. A server that is not running shows as
-down. The ports in `docker/observability/prometheus.yml` are those of the catalogue: change both together,
-and also when an environment variable moves a port.
+down. The models and ports in `docker/observability/prometheus.yml` are those of the catalogue: change both
+together, and also when an environment variable moves a port.
 
-A server on a [Unix socket](../README.md#servers-without-a-network) (`qwen3.5-9b`) has no port to scrape, so
-the gateway passes its metrics on at `/metrics/qwen3.5-9b` (job `model-servers-via-gateway`). They are there
-only while the gateway runs, and the job's address follows the gateway's. After changing
+A server on a [Unix socket](../README.md#servers-without-a-network) (every vLLM model) has no port to scrape,
+so the gateway passes its metrics on at `/metrics/<name>` (job `model-servers-via-gateway`). They are there
+only while the gateway runs, and the job's address follows the gateway's. Prometheus asks about each model
+whether or not it is running; the gateway's log leaves out the `503` answers for those that are not. After
+changing
 `prometheus.yml`, restart Prometheus:
 `docker compose -f docker/observability/compose.yml restart prometheus`.
 

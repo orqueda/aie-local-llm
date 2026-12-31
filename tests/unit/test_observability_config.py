@@ -1,12 +1,15 @@
 """The observability stack's files: pinned, on loopback, and in step with the catalogue."""
 
 import json
+import logging
 import re
 from typing import Any
 
+import pytest
 import yaml
 from prometheus_client import CollectorRegistry, generate_latest
 
+from app.api.metrics import without_stopped_scrapes
 from app.core.catalogue import get_catalogue
 from app.core.config import REPO_ROOT
 from app.services.host_metrics import MemoryMetrics, Sample
@@ -83,3 +86,21 @@ def test_the_dashboard_asks_for_metrics_that_exist() -> None:
     assert ours
     for name in ours:
         assert re.search(rf"^{name}[ {{]", exposed, re.MULTILINE), name
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "status", "logged"),
+    [
+        ("GET", "/metrics/embed-8b", 503, False),
+        ("GET", "/metrics/embed-8b", 200, True),
+        ("GET", "/metrics/embed-8b", 502, True),
+        ("GET", "/metrics", 200, True),
+        ("POST", "/v1/chat/completions", 503, True),
+    ],
+)
+def test_only_scrapes_of_stopped_models_are_left_out_of_the_access_log(
+    method: str, path: str, status: int, logged: bool
+) -> None:
+    args = ("127.0.0.1:5", method, path, "1.1", status)
+    record = logging.LogRecord("uvicorn.access", 20, __file__, 1, "%s %s %s %s %d", args, None)
+    assert without_stopped_scrapes(record) is logged

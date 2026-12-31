@@ -173,5 +173,5 @@ find . -path ./.venv -prune -o \
 
 See [Tutorial 2](tutorial-2-embedding-model.md), [Tutorial 3](tutorial-3-reranking-model.md), and
 [Tutorial 4](tutorial-4-document-parsing-model.md) for serving an embedder, a reranker, or a
-document-parsing model the same way, each in its own container on its own port. See
+document-parsing model the same way, each in its own container. See
 [Tutorial 5](tutorial-5-run-everything-together.md) for running all four at once.

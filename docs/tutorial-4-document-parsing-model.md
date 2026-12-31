@@ -3,8 +3,10 @@
 This walks through serving [`nvidia/Nemotron-3.5-Parse`](https://huggingface.co/nvidia/Nemotron-3.5-Parse)
 through vLLM as a standalone document-parsing service, and sending it a page image directly.
 
-`docker/nemotron-parse/run.sh` hosts the model on its own port (`127.0.0.1:8012`), and this tutorial calls it
-directly; [the gateway](gateway.md#document-parsing) takes the image and builds this request itself. It's a small
+`docker/nemotron-parse/run.sh` hosts the model in its own container, and this tutorial calls it
+directly; [the gateway](gateway.md#document-parsing) takes the image and builds this request itself. The server
+has no network port: it listens on a [Unix socket](../README.md#servers-without-a-network) that only your
+user can open. It's a small
 vision-language model (BF16 weights are ~2.5 GB, far smaller than the embed/rerank pair) that reads a
 page image and returns its content as text/markdown. It's served through the plain chat-completions API
 (`/v1/chat/completions`), not the optional `/v1/parse` endpoint, which isn't guaranteed enabled.
@@ -41,11 +43,12 @@ engines `v0.32.0` or their own); its settings are the `parse` entry in `config/m
 server answers. To check:
 
 ```bash
-until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8012/health | grep -q 200; do
+SOCK=~/.cache/aie-local-llm-sockets/parse/server.sock   # the server's socket; it has no port
+until curl -s -o /dev/null -w '%{http_code}' --unix-socket "$SOCK" http://localhost/health | grep -q 200; do
   sleep 3
 done
 echo "Parser is ready"
-docker ps --filter name=aie-local-llm-parse --format '{{.Names}} {{.Ports}}'   # confirm 127.0.0.1, not 0.0.0.0
+docker ps --filter name=aie-local-llm-parse --format '{{.Names}} {{.Ports}}'   # no port listed
 ```
 
 If it doesn't come up, check the logs: `docker logs aie-local-llm-parse`.
@@ -86,8 +89,11 @@ instruction, and the text part goes **before** the image:
 
 ```bash
 uv run python - <<'PY'
-import base64, json, pathlib, urllib.request
+import base64, pathlib
 
+import httpx
+
+sock = pathlib.Path.home() / ".cache/aie-local-llm-sockets/parse/server.sock"
 img_b64 = base64.b64encode(pathlib.Path("/tmp/nemotron-parse-test/invoice.png").read_bytes()).decode()
 prompt = "</s><s><predict_bbox><predict_classes><output_markdown><predict_text_in_pic>"
 payload = {
@@ -105,12 +111,8 @@ payload = {
     "skip_special_tokens": False,
     "max_tokens": 8744,
 }
-req = urllib.request.Request(
-    "http://127.0.0.1:8012/v1/chat/completions",
-    data=json.dumps(payload).encode(),
-    headers={"Content-Type": "application/json"},
-)
-print(urllib.request.urlopen(req).read().decode())
+with httpx.Client(transport=httpx.HTTPTransport(uds=str(sock)), timeout=600) as client:
+    print(client.post("http://localhost/v1/chat/completions", json=payload).text)
 PY
 ```
 

@@ -25,6 +25,7 @@ from app.services.telemetry import Telemetry
 load_dotenv(REPO_ROOT / ".env")
 
 logger = logging.getLogger("uvicorn.error")  # the log the server prints
+logging.getLogger("uvicorn.access").addFilter(metrics.without_stopped_scrapes)
 
 
 def _lifecycle() -> Lifecycle:

@@ -17,6 +17,18 @@ router = APIRouter()
 _RELAY_TIMEOUT_S = 3.5
 
 
+def without_stopped_scrapes(record: logging.LogRecord) -> bool:
+    """A filter for the server's access log.
+
+    Prometheus asks about every model on a socket, running or not, every few seconds; a line for
+    each "not running" would bury the rest.
+    """
+    if not isinstance(record.args, tuple) or len(record.args) != 5:
+        return True
+    _, method, path, _, status = record.args
+    return not (method == "GET" and str(path).startswith("/metrics/") and status == 503)
+
+
 @router.get("/metrics", response_class=Response)
 def metrics(request: Request) -> Response:
     registry = request.app.state.telemetry.registry

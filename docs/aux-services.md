@@ -3,7 +3,10 @@
 What the embedders, rerankers and document parser expect from a client that calls them directly.
 [The gateway](gateway.md) builds these requests itself. Start the models with
 `uv run python -m app.aux_models up NAME...` (`list` shows the names); settings are in `config/models.yaml`.
-All ports are on `127.0.0.1`, with no authentication.
+Each server listens on a [Unix socket](../README.md#servers-without-a-network),
+`~/.cache/aie-local-llm-sockets/<name>/server.sock`; the requests below go to it, for example with
+`curl --unix-socket`. With `up NAME --tcp` it publishes a port on `127.0.0.1` instead, with no
+authentication.
 
 Which model starts is decided in this order:
 
@@ -49,7 +52,7 @@ For all three:
   tested here; `--text-only` turns it off.
 - **Do not mix vectors** from different checkpoints in one index.
 
-| Name | Port | Model | Dimensions | Send | GPU memory to budget |
+| Name | Port with `--tcp` | Model | Dimensions | Send | GPU memory to budget |
 |:--|--:|:--|--:|:--|--:|
 | `embed-8b` | 8010 | `nvidia/Nemotron-3.5-Embed-8B-BF16` | 4096 | 16 per request, 4 in flight | 26 GB |
 | `embed-8b-nvfp4` | 8013 | `nvidia/Nemotron-3.5-Embed-8B-NVFP4` | 4096 | 1 per request, 16 in flight | 18 GB |
@@ -81,7 +84,7 @@ placeholders.
   writes it to `docker/nemotron-rerank/.generated/`). Keep the two `false` flags.
 - **Input limit:** 32,768 tokens per pair.
 
-| Name | Port | Model | Send | GPU memory to budget |
+| Name | Port with `--tcp` | Model | Send | GPU memory to budget |
 |:--|--:|:--|:--|--:|
 | `rerank-8b` | 8011 | `nvidia/Nemotron-3.5-Rerank-8B-BF16` | 32 pairs in flight, or 8 per request, 4 in flight | 29 GB |
 | `rerank-8b-nvfp4` | 8016 | `nvidia/Nemotron-3.5-Rerank-8B-NVFP4` | 1 per request, 8 in flight | 18 GB |
@@ -91,7 +94,7 @@ placeholders.
 The launcher plans `rerank-8b` at 29 GiB, its peak with requests of 64 pairs. With smaller requests and the
 other services busy it took about 22 GB; `--memory 22` plans it at that and leaves more room for others.
 
-## Parser, port 8012
+## Parser
 
 `POST /v1/chat/completions`, one page image per request, the text part before the image:
 

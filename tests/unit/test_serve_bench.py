@@ -1,7 +1,8 @@
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -263,6 +264,34 @@ def test_cli_thinking_max_tokens_default_and_override() -> None:
 def _make_cfg(**overrides: Any) -> sb.BenchConfig:
     base = {"base_url": "http://fake-engine/v1", "model": "m", "label": "t", "json_trials": 1}
     return sb.BenchConfig(**{**base, **overrides})
+
+
+@pytest.mark.parametrize("field", ["content", "reasoning", "reasoning_content"])
+def test_the_first_token_may_be_reasoning(field: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [0.0]
+    monkeypatch.setattr(sb, "time", SimpleNamespace(perf_counter=lambda: now[0]))
+    usage = {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}
+
+    def chunk(at: float, delta: dict[str, str] | None) -> bytes:
+        now[0] = at
+        body = {"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "m"}
+        if delta is None:
+            body |= {"choices": [], "usage": usage}
+        else:
+            body |= {"choices": [{"index": 0, "delta": delta}]}
+        return f"data: {json.dumps(body)}\n\n".encode()
+
+    def stream() -> Iterator[bytes]:
+        yield chunk(1.0, {field: "first"})
+        yield chunk(5.0, {"content": "answer"})
+        yield chunk(9.0, None)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=stream())
+
+    result = sb.stream_once(make_openai_client(handler), _make_cfg(), "hi", 2, ignore_eos=True)
+
+    assert (result.ttft_s, result.total_s) == (1.0, 9.0)
 
 
 def test_measure_json_uses_thinking_max_tokens_when_thinking_enabled() -> None:

@@ -3,9 +3,10 @@
 This walks through serving [`nvidia/Nemotron-3.5-Embed-8B-BF16`](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16)
 through vLLM as a standalone embedding service, and requesting a vector from it directly.
 
-`docker/nemotron-embed/run.sh` hosts the model on its own port (`127.0.0.1:8010`) with the standard
+`docker/nemotron-embed/run.sh` hosts the model in its own container with the standard
 OpenAI-compatible `/v1/embeddings` endpoint. This tutorial calls that endpoint directly, to show what the model
-expects. Through [the gateway](gateway.md#embeddings), `input_type` adds that format for you.
+expects. The server has no network port: it listens on a
+[Unix socket](../README.md#servers-without-a-network) that only your user can open. Through [the gateway](gateway.md#embeddings), `input_type` adds that format for you.
 
 ## 0. Prerequisites
 
@@ -39,11 +40,12 @@ take a while depending on your network. The script returns when the server answe
 while it is still loading. This loop waits in either case:
 
 ```bash
-until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8010/health | grep -q 200; do
+SOCK=~/.cache/aie-local-llm-sockets/embed-8b/server.sock   # the server's socket; it has no port
+until curl -s -o /dev/null -w '%{http_code}' --unix-socket "$SOCK" http://localhost/health | grep -q 200; do
   sleep 3
 done
 echo "Embedding server is ready"
-docker ps --filter name=aie-local-llm-embed-8b --format '{{.Names}} {{.Ports}}'   # confirm 127.0.0.1, not 0.0.0.0
+docker ps --filter name=aie-local-llm-embed-8b --format '{{.Names}} {{.Ports}}'   # no port listed
 ```
 
 If it doesn't come up, check the logs: `docker logs aie-local-llm-embed-8b`.
@@ -54,7 +56,7 @@ This model expects a prefix on every input: `query: ` for a search query, `passa
 Without it the request still succeeds, but the vectors are not the ones the model was trained to produce.
 
 ```bash
-curl -X POST http://127.0.0.1:8010/v1/embeddings \
+curl --unix-socket "$SOCK" -X POST http://localhost/v1/embeddings \
   -H "Content-Type: application/json" \
   -d '{
     "model": "nvidia/Nemotron-3.5-Embed-8B-BF16",
@@ -75,7 +77,7 @@ are read as control tokens and the vector changes a great deal. Or let the serve
 the escaping: `/v2/embed` takes an `input_type` of `query` or `document` instead:
 
 ```bash
-curl -X POST http://127.0.0.1:8010/v2/embed \
+curl --unix-socket "$SOCK" -X POST http://localhost/v2/embed \
   -H "Content-Type: application/json" \
   -d '{
     "model": "nvidia/Nemotron-3.5-Embed-8B-BF16",
@@ -91,16 +93,16 @@ card for those request shapes.
 
 ### Other checkpoints
 
-`config/models.yaml` lists other checkpoints, each with its own name and port: `embed-8b-nvfp4` (8B NVFP4,
-port 8013), `embed-1b` (1B BF16, 8014) and `embed-1b-nvfp4` (1B NVFP4, 8015). Start one by name:
+`config/models.yaml` lists other checkpoints, each with its own name: `embed-8b-nvfp4` (8B NVFP4),
+`embed-1b` (1B BF16) and `embed-1b-nvfp4` (1B NVFP4). Start one by name:
 
 ```bash
 uv run python -m app.aux_models down embed-8b        # optional: they also run side by side if they fit
-uv run python -m app.aux_models up embed-8b-nvfp4    # 127.0.0.1:8013
+uv run python -m app.aux_models up embed-8b-nvfp4
 ```
 
-Send the checkpoint's own name as `model`, to its own port. Its container is named after it
-(`aie-local-llm-embed-8b-nvfp4`). 1B vectors have 2048 dimensions. Keep a separate index for each
+Send the checkpoint's own name as `model`, to its own socket. The socket's directory and the container are
+named after it (`aie-local-llm-embed-8b-nvfp4`). 1B vectors have 2048 dimensions. Keep a separate index for each
 checkpoint.
 Speed, memory and quality are compared in
 [Benchmarking](benchmarking.md#smaller-and-quantized-checkpoints).
@@ -125,7 +127,7 @@ uvx --from 'huggingface_hub[cli]' hf cache rm model/nvidia/Nemotron-3.5-Embed-8B
 |---|---|---|
 | `docker logs` shows a CUDA OOM during model load | Another engine/model container is still running and holding memory | `docker ps` / `bash docker/stop.sh`, then retry |
 | `/health` never returns 200 | Model still loading | `docker logs -f aie-local-llm-embed-8b` and wait |
-| `/v1/embeddings` returns 404 or a model-not-found error | `model` in the request body doesn't match the model the container was launched with, or the request went to another checkpoint's port | `uv run python -m app.aux_models status` shows each model and its port |
+| `/v1/embeddings` returns 404 or a model-not-found error | `model` in the request body doesn't match the model the container was launched with, or the request went to another checkpoint's socket | `uv run python -m app.aux_models status` shows what runs; the socket's directory is the entry's name |
 | `docker logs` shows "sending unauthenticated requests to the HF Hub" | `HF_TOKEN` isn't set in `.env` | Set it in `.env` (see step 0), then `bash docker/stop.sh` and relaunch |
 | `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv` shows much more than ~17 GB | Normal after heavy use: memory grew to ~25 GB under large batches | Budget for the higher figure, or send smaller batches. Lowering `NEMOTRON_EMBED_GPU_MEMORY_UTILIZATION` does not help: this model has no KV cache for it to size |
 

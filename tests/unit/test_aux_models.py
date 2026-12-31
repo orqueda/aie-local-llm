@@ -43,6 +43,8 @@ assert QWEN_REVISION
 PARSE_REVISION = CATALOGUE.models["parse"].revision
 assert PARSE_REVISION
 EMBED = "aie-local-llm-embed-8b"
+ON_A_PORT = Options(tcp=True)
+"""For a vLLM model, which otherwise listens on a Unix socket."""
 
 
 def server(name: str, **kwargs: Any) -> Server:
@@ -295,6 +297,8 @@ def test_bad_config_is_rejected(change: dict[str, Any], message: str) -> None:
 def test_entry_settings_replace_the_template_and_flags_are_merged() -> None:
     long = CATALOGUE.models["qwen3.8-27b-long"]
     assert long.max_model_len == 262144 and CATALOGUE.models["qwen3.8-27b"].max_model_len == 32768
+    # The smaller entry has too little memory for vLLM's default of 256 sequences.
+    assert server("qwen3.8-27b").max_num_seqs == 128 and long.max_num_seqs is None
     assert long.flags["--dtype"] == "bfloat16" and long.flags["--reasoning-parser"] == "qwen3"
 
 
@@ -421,7 +425,7 @@ def test_command_publishes_on_loopback_and_keeps_the_token_out(
     docker: FakeDocker, name: str, port: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HF_TOKEN", "hf_secret_value")
-    command = make_launcher(docker).command(server(name, env=os.environ))
+    command = make_launcher(docker).command(server(name, env=os.environ, options=ON_A_PORT))
     assert flag(command, "-p") == f"127.0.0.1:{port}:8000"
     assert "HF_TOKEN" not in command and "hf_secret_value" not in " ".join(command)
     assert "HF_HUB_OFFLINE=1" in command and flag(command, "--pull") == "never"
@@ -432,7 +436,7 @@ def test_command_publishes_on_loopback_and_keeps_the_token_out(
 
 
 def test_command_labels_the_container_with_its_plan(docker: FakeDocker) -> None:
-    command = make_launcher(docker).command(server("embed-1b-nvfp4"))
+    command = make_launcher(docker).command(server("embed-1b-nvfp4", options=ON_A_PORT))
     assert f"{RUNTIME_LABEL}=vllm" in command
     for label in (f"{NAME_LABEL}=embed-1b-nvfp4", f"{ROLE_LABEL}=embed", f"{GPU_LABEL}=6"):
         assert label in command
@@ -464,7 +468,8 @@ def test_parser_command_has_the_draft_and_code_revision(docker: FakeDocker) -> N
 def test_lmcache_command(docker: FakeDocker) -> None:
     lmcache = wrapper("qwen2.5-3b-lmcache", "VLLM_", MAX_MODEL_LEN="2048")
     command = make_launcher(docker).command(lmcache)
-    assert flag(command, "-p") == "127.0.0.1:8001:8000" and flag(command, "--entrypoint") == "vllm"
+    assert flag(command, "--network") == "none" and flag(command, "--entrypoint") == "vllm"
+    assert flag(command, "--uds") == "/run/aie/server.sock"
     image = command.index(lmcache.image)
     assert command[image + 1 : image + 3] == ["serve", "Qwen/Qwen2.5-3B-Instruct"]
     assert json.loads(flag(command, "--kv-transfer-config"))["kv_role"] == "kv_both"
@@ -548,7 +553,7 @@ def test_llamacpp_file_that_is_not_downloaded_is_reported(docker: FakeDocker) ->
 
 
 def test_up_refuses_a_taken_name_or_port(docker: FakeDocker) -> None:
-    embed = server("embed-8b")
+    embed = server("embed-8b", options=ON_A_PORT)
     with pytest.raises(LauncherError, match="port 8010 is in use"):
         make_launcher(docker, in_use=lambda port: True).up([embed])
     make_launcher(docker).up([embed])
@@ -561,7 +566,7 @@ def test_up_refuses_a_taken_name_or_port(docker: FakeDocker) -> None:
 def test_up_stops_a_container_published_beyond_loopback(docker: FakeDocker) -> None:
     docker.publish = "0.0.0.0"
     with pytest.raises(LauncherError, match="beyond loopback"):
-        make_launcher(docker).up([server("embed-8b")])
+        make_launcher(docker).up([server("embed-8b", options=ON_A_PORT)])
     assert not docker.containers
 
 
@@ -622,7 +627,7 @@ def test_status_shows_model_address_and_memory(
 ) -> None:
     launcher = make_launcher(docker)
     assert "No model containers" in launcher.status()[0]
-    launcher.up([server("embed-8b")])
+    launcher.up([server("embed-8b", options=ON_A_PORT)])
     monkeypatch.setattr("app.aux_models.launcher.gpu_memory_mib", lambda name: 1234)
     row = launcher.status()[1]
     for part in ("Embed-8B-BF16", "127.0.0.1:8010", "ready", "1234 MiB"):
@@ -695,7 +700,7 @@ def test_a_launch_waits_while_another_model_loads(docker: FakeDocker) -> None:
     lines: list[str] = []
     launcher = make_launcher(
         docker,
-        alive=lambda port: port != 8010 or len(waits) >= 2,
+        alive=lambda at: at != str(socket_of(docker, "embed-8b")) or len(waits) >= 2,
         sleep=waits.append,
         echo=lines.append,
     )
@@ -733,9 +738,9 @@ def test_the_check_is_repeated_at_the_head_of_the_queue(docker: FakeDocker) -> N
 
 
 def test_up_leaves_the_queue_after_a_failure(docker: FakeDocker) -> None:
-    docker.publish = "0.0.0.0"
+    docker.network = "bridge"
     launcher = make_launcher(docker)
-    with pytest.raises(LauncherError, match="beyond loopback"):
+    with pytest.raises(LauncherError, match="has a network"):
         launcher.up([server("parse"), server("embed-8b")])
     assert not launcher.queue.tickets()
 
@@ -758,7 +763,7 @@ def chat_server(sha_of: bytes = b"vocabulary") -> Server:
 def test_chat_command_has_the_entry_settings(docker: FakeDocker) -> None:
     command = make_launcher(docker).command(server("gpt-oss-120b"))
     assert flag(command, "--name") == "aie-local-llm-gpt-oss-120b"
-    assert flag(command, "-p") == "127.0.0.1:8007:8000"
+    assert flag(command, "--network") == "none" and "-p" not in command
     assert float(flag(command, "--gpu-memory-utilization")) == pytest.approx(75 / TOTAL, abs=1e-4)
     assert flag(command, "--max-model-len") == "32768"
     assert flag(command, "--reasoning-parser") == "openai_gptoss"
@@ -1257,9 +1262,22 @@ def test_asking_for_a_port_publishes_one_instead(
     assert not any(a.startswith(SOCKET_LABEL) for a in command)
 
 
-def test_other_entries_keep_their_ports(docker: FakeDocker) -> None:
-    command = make_launcher(docker).command(server("gemma-4-26b"))
-    assert flag(command, "-p") == "127.0.0.1:8004:8000" and "--uds" not in command
+def test_every_vllm_server_and_no_other_is_on_a_socket(docker: FakeDocker) -> None:
+    launcher = make_launcher(docker)
+
+    for name, entry in CATALOGUE.models.items():
+        command = launcher.command(server(name))
+        if entry.runtime == "vllm":
+            assert flag(command, "--network") == "none" and "-p" not in command, name
+            assert flag(command, "--uds") == "/run/aie/server.sock", name
+        else:
+            assert flag(command, "-p").startswith(f"127.0.0.1:{entry.port}:"), name
+            assert "--uds" not in command, name
+
+
+def test_an_unlisted_checkpoint_on_vllm_is_on_a_socket_too() -> None:
+    options = Options(model="org/another-embedder", memory_gib=8)
+    assert server("embed-8b", options=options).unix_socket
 
 
 def test_up_makes_a_private_directory_and_removes_an_old_socket(docker: FakeDocker) -> None:

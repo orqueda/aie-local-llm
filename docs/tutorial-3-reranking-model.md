@@ -3,8 +3,10 @@
 This walks through serving [`nvidia/Nemotron-3.5-Rerank-8B-BF16`](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-8B-BF16)
 through vLLM as a standalone reranking service, and scoring a query/document pair directly.
 
-`docker/nemotron-rerank/run.sh` hosts the model on its own port (`127.0.0.1:8011`), and this tutorial calls it
-directly; [the gateway](gateway.md#reranking) ranks a list of documents in one request. This is a cross-encoder: given a query and a candidate
+`docker/nemotron-rerank/run.sh` hosts the model in its own container, and this tutorial calls it
+directly; [the gateway](gateway.md#reranking) ranks a list of documents in one request. The server has no
+network port: it listens on a [Unix socket](../README.md#servers-without-a-network) that only your user can
+open. This is a cross-encoder: given a query and a candidate
 document together, it returns a single relevance score, meant for reordering a shortlist a retrieval step
 already produced — not for generating text.
 
@@ -41,11 +43,12 @@ own tokenizer and keeps it under `docker/nemotron-rerank/.generated/`, one file 
 regenerate it). Wait for the server to come up:
 
 ```bash
-until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8011/health | grep -q 200; do
+SOCK=~/.cache/aie-local-llm-sockets/rerank-8b/server.sock   # the server's socket; it has no port
+until curl -s -o /dev/null -w '%{http_code}' --unix-socket "$SOCK" http://localhost/health | grep -q 200; do
   sleep 3
 done
 echo "Reranker is ready"
-docker ps --filter name=aie-local-llm-rerank-8b --format '{{.Names}} {{.Ports}}'   # confirm 127.0.0.1, not 0.0.0.0
+docker ps --filter name=aie-local-llm-rerank-8b --format '{{.Names}} {{.Ports}}'   # no port listed
 ```
 
 If it doesn't come up, check the logs: `docker logs aie-local-llm-rerank-8b`.
@@ -57,7 +60,7 @@ NVIDIA's own model card warns those can mishandle this model's image-placeholder
 and the candidate document as separate messages with `role: "query"` / `role: "document"`:
 
 ```bash
-curl -X POST http://127.0.0.1:8011/classify \
+curl --unix-socket "$SOCK" -X POST http://localhost/classify \
   -H "Content-Type: application/json" \
   -d '{
     "model": "nvidia/Nemotron-3.5-Rerank-8B-BF16",
@@ -77,16 +80,16 @@ good source of potassium.") for the same query scores around `-3.83` — clearly
 
 ### Other checkpoints
 
-`config/models.yaml` lists other checkpoints, each with its own name and port: `rerank-8b-nvfp4` (8B NVFP4,
-port 8016), `rerank-1b` (1B BF16, 8017) and `rerank-1b-nvfp4` (1B NVFP4, 8018). Start one by name:
+`config/models.yaml` lists other checkpoints, each with its own name: `rerank-8b-nvfp4` (8B NVFP4),
+`rerank-1b` (1B BF16) and `rerank-1b-nvfp4` (1B NVFP4). Start one by name:
 
 ```bash
 uv run python -m app.aux_models down rerank-8b        # optional: they also run side by side if they fit
-uv run python -m app.aux_models up rerank-8b-nvfp4    # 127.0.0.1:8016
+uv run python -m app.aux_models up rerank-8b-nvfp4
 ```
 
-Send the checkpoint's own name as `model`, to its own port. Its container is named after it
-(`aie-local-llm-rerank-8b-nvfp4`). Scores from different checkpoints are not on a common scale.
+Send the checkpoint's own name as `model`, to its own socket. The socket's directory and the container are
+named after it (`aie-local-llm-rerank-8b-nvfp4`). Scores from different checkpoints are not on a common scale.
 Speed, memory and quality are compared in
 [Benchmarking](benchmarking.md#smaller-and-quantized-checkpoints).
 

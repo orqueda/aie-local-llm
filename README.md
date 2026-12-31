@@ -35,7 +35,7 @@ client = OpenAI(base_url="http://<this-host>:9100/v1", api_key="not-needed")
 ## Architecture
 
 - **Catalogue** (`config/models.yaml`): every model this repository can start or route to, with its image,
-  port, context length and memory needs.
+  port or socket, context length and memory needs.
 - **Launcher** (`app/aux_models/`): starts, checks and stops the model containers. Any mix of models may
   run at once, as long as it fits in memory.
 - **Engines**: vLLM, SGLang, LMCache-accelerated vLLM and llama.cpp each run as their own Docker container.
@@ -129,13 +129,13 @@ checkpoint with the same kind of server), `--text-only` (embedder and reranker w
 
 ### Chat engines
 
-Each script starts one default model on its own port, through the same launcher, and returns once it
+Each script starts one default model through the same launcher, and returns once it
 answers. All four can run at once if they fit.
 
 | Script | Default model (name in the catalogue) | Address |
 |---|---|---|
 | `docker/vllm/run.sh` | `Qwen/Qwen3.5-9B` (`qwen3.5-9b`) | a [Unix socket](#servers-without-a-network); `127.0.0.1:8000` with `--tcp` |
-| `docker/vllm-lmcache/run.sh` | `Qwen/Qwen2.5-3B-Instruct` (`qwen2.5-3b-lmcache`) | `127.0.0.1:8001` |
+| `docker/vllm-lmcache/run.sh` | `Qwen/Qwen2.5-3B-Instruct` (`qwen2.5-3b-lmcache`) | a Unix socket; `127.0.0.1:8001` with `--tcp` |
 | `docker/sglang/run.sh` | `Qwen/Qwen2.5-3B-Instruct` (`qwen2.5-3b-sglang`) | `127.0.0.1:30000` |
 | `docker/llamacpp/run.sh` | Qwen3.8-27B, 8-bit GGUF (`qwen3.8-27b-gguf`) | `127.0.0.1:8002` |
 
@@ -164,25 +164,25 @@ LLAMACPP_HF_REPO=Qwen/Qwen2.5-3B-Instruct-GGUF LLAMACPP_HF_FILE=qwen2.5-3b-instr
   bash docker/llamacpp/run.sh --memory 6
 ```
 
-Larger chat models (`gpt-oss-120b`, `gemma-4-26b`, `qwen3.8-27b`, `qwen3.8-27b-long`) have their own ports
-and are started by name; see [Larger chat models](docs/large-chat-model.md).
+Larger chat models (`gpt-oss-120b`, `gemma-4-26b`, `qwen3.8-27b`, `qwen3.8-27b-long`) are started by name; see [Larger chat models](docs/large-chat-model.md).
 
 Every image is pinned to an exact tag and digest in `config/models.yaml`, so measurements are
 reproducible; override the `*_IMAGE` variable to try another build.
 
 ### Servers without a network
 
-`qwen3.5-9b` (`unix_socket: true` in `config/models.yaml`, a setting for vLLM entries) starts with
-`--network none` and listens on a Unix socket in `~/.cache/aie-local-llm-sockets/qwen3.5-9b/`
-(`socket_dir`), a directory only your user can enter. Nothing of the server is reachable over TCP, not even
-the ports the engine opens for itself. In return:
+Every vLLM model (`unix_socket: true`, set by the vLLM templates in `config/models.yaml`) starts with
+`--network none` and listens on a Unix socket, `~/.cache/aie-local-llm-sockets/<name>/server.sock`
+(`socket_dir`), in a directory only your user can enter. Nothing of the server is reachable over TCP, not
+even the ports the engine opens for itself. SGLang and llama.cpp servers publish a loopback port. In return:
 
 - **The gateway is the way to it**, and has to run as the same user. For a client that needs a port (the
-  benchmarks), `up qwen3.5-9b --tcp` or `bash docker/vllm/run.sh --tcp` publishes `127.0.0.1:8000` as other
-  models do, and the server then has a network. `--port` and `VLLM_PORT` do the same.
+  benchmarks), `up NAME --tcp` or `bash docker/vllm/run.sh --tcp` publishes the entry's `port` on
+  `127.0.0.1`, and the server then has a network. `--port` and the `*_PORT` variables do the same.
 - **The server fetches nothing**, so a request that names an image by web address fails. Send the image in
   the request, as a `data:` URL.
-- Another checkpoint that is not in the catalogue (`--model`) starts on a port.
+- A checkpoint that is not in the catalogue (`--model`) gets a socket too, in a directory named after the
+  model, and the gateway serves it under that name.
 
 ### Using Docker directly
 
@@ -236,11 +236,12 @@ watch -n1 "awk '/MemTotal/{t=\$2}/MemAvailable/{a=\$2}END{printf \"Used: %.1f GB
 ### Hosting other models
 
 Embedders, rerankers, a document parser and a decision model (`kev-4b`) each run in their own container on
-their own loopback port. Call them through the gateway or directly.
+their own container. Call them through the gateway. To call a server itself, use its socket (the vLLM
+ones, above) or its port (`kev-4b`, `127.0.0.1:8003`).
 
 ```bash
-uv run python -m app.aux_models up embed-8b rerank-8b parse   # 127.0.0.1:8010, 8011, 8012
-uv run python -m app.aux_models up embed-8b-nvfp4             # another checkpoint, on 8013
+uv run python -m app.aux_models up embed-8b rerank-8b parse
+uv run python -m app.aux_models up embed-8b-nvfp4             # another checkpoint
 uv run python -m app.aux_models down all
 ```
 

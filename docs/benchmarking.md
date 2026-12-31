@@ -24,9 +24,9 @@ thinking on, `tools`/`json` requests get `--thinking-max-tokens` (default 8192) 
 
 ## Workflow
 
-The benchmark tools call a server on its port. `qwen3.5-9b` uses a
-[Unix socket](../README.md#servers-without-a-network) unless started with `--tcp`; the commands below name
-other checkpoints, which have ports.
+The benchmark tools call a server on its port. vLLM models listen on a
+[Unix socket](../README.md#servers-without-a-network) unless started with `--tcp`, so the commands below pass
+it.
 
 ```bash
 # 1. Optional: drop the model's files from the page cache so the load is a true cold start.
@@ -37,7 +37,7 @@ t0=$(date +%s.%N)
 VLLM_MODEL=Qwen/Qwen3.8-27B-FP8 VLLM_MAX_MODEL_LEN=262144 VLLM_GPU_MEMORY_UTILIZATION=0.35 \
 VLLM_EXTRA_ARGS="--kv-cache-dtype fp8 --reasoning-parser qwen3 --enable-auto-tool-choice \
   --tool-call-parser qwen3_coder --language-model-only" \
-  bash docker/vllm/run.sh
+  bash docker/vllm/run.sh --tcp
 uv run python bench/serve_bench.py wait --base-url http://127.0.0.1:8000/v1 --started-at "$t0"
 
 # 3. Run the suite. Results go to bench/results/<label>.json and a row in bench/results/results.csv.
@@ -58,7 +58,7 @@ VLLM_MODEL=nvidia/Qwen3.8-27B-NVFP4 VLLM_MAX_MODEL_LEN=196608 VLLM_GPU_MEMORY_UT
 VLLM_MTP_TOKENS=3 \
 VLLM_EXTRA_ARGS="--kv-cache-dtype fp8 --reasoning-parser qwen3 --enable-auto-tool-choice \
   --tool-call-parser qwen3_coder --language-model-only --max-num-seqs 8" \
-  bash docker/vllm/run.sh
+  bash docker/vllm/run.sh --tcp
 ```
 
 Record the memory setting (`--gpu-memory-utilization`, `--mem-fraction-static` or llama.cpp's
@@ -160,7 +160,10 @@ template for batched `rerank` pairs, and the control-token task prompt for `pars
 counted and left out of the rates and error figures.
 
 ```bash
-# Embedder (Tutorial 2), running on 127.0.0.1:8010
+# Start the models with a port for the tool.
+uv run python -m app.aux_models up embed-8b rerank-8b parse --tcp
+
+# Embedder (Tutorial 2), on 127.0.0.1:8010
 uv run python bench/aux_bench.py embed \
   --base-url http://127.0.0.1:8010/v1 --model nvidia/Nemotron-3.5-Embed-8B-BF16 \
   --label embed-8b-bf16 --container aie-local-llm-embed-8b

@@ -4,7 +4,7 @@ This walks through launching all four hosted models at once — the chat LLM (Tu
 embedder, reranker, and parser (Tutorials 2-4) — on one DGX Spark, and budgeting the shared unified
 memory pool across them so none of the four fails to start.
 
-Each one is still its own independent container on its own port; nothing here changes that. What this
+Each one is still its own independent container; nothing here changes that. What this
 tutorial covers is *memory headroom* when running several at once. `config/models.yaml` states what each
 model needs, and the launcher checks that against what is free before every start.
 
@@ -63,7 +63,7 @@ watch -n1 "awk '/MemTotal/{t=\$2}/MemAvailable/{a=\$2}END{printf \"Used: %.1f GB
 As in [Tutorial 1](tutorial-1-run-a-local-llm.md#1-launch-vllm-with-this-model),
 `Qwen/Qwen3.5-9B` starts with thinking off.
 
-Confirm all four are up and still loopback-only:
+Confirm all four are up. None lists a port, since each listens on a Unix socket and has no network:
 
 ```bash
 docker ps --format '{{.Names}} {{.Ports}}'
@@ -131,16 +131,18 @@ uv run python -m app &
 curl http://127.0.0.1:9100/v1/chat/completions -X POST -H "Content-Type: application/json" \
   -d '{"model":"Qwen/Qwen3.5-9B","messages":[{"role":"user","content":"Say OK."}],"max_tokens":10,"temperature":0}'
 
+S=~/.cache/aie-local-llm-sockets   # one directory per model, holding its socket
+
 # Embedder
-curl -X POST http://127.0.0.1:8010/v1/embeddings -H "Content-Type: application/json" \
+curl --unix-socket $S/embed-8b/server.sock -X POST http://localhost/v1/embeddings -H "Content-Type: application/json" \
   -d '{"model":"nvidia/Nemotron-3.5-Embed-8B-BF16","input":["query: test"],"add_special_tokens":false}'
 
 # Reranker
-curl -X POST http://127.0.0.1:8011/classify -H "Content-Type: application/json" \
+curl --unix-socket $S/rerank-8b/server.sock -X POST http://localhost/classify -H "Content-Type: application/json" \
   -d '{"model":"nvidia/Nemotron-3.5-Rerank-8B-BF16","messages":[{"role":"query","content":[{"type":"text","text":"q"}]},{"role":"document","content":[{"type":"text","text":"d"}]}],"add_special_tokens":false,"use_activation":false}'
 
 # Parser (a real request needs a page image: see Tutorial 4, step 2)
-curl http://127.0.0.1:8012/v1/models
+curl --unix-socket $S/parse/server.sock http://localhost/v1/models
 ```
 
 Each should return a normal response — the point of this step is confirming none of the four degraded
@@ -153,9 +155,9 @@ you only need the chat LLM for now — stop it by name; each container was start
 stopping it also removes it, no extra step needed:
 
 ```bash
-uv run python -m app.aux_models down parse        # parser (8012)
-uv run python -m app.aux_models down embed-8b     # embedder (8010)
-uv run python -m app.aux_models down rerank-8b    # reranker (8011)
+uv run python -m app.aux_models down parse        # parser
+uv run python -m app.aux_models down embed-8b     # embedder
+uv run python -m app.aux_models down rerank-8b    # reranker
 uv run python -m app.aux_models down qwen3.5-9b   # chat LLM
 ```
 

@@ -113,5 +113,7 @@ def test_bad_socket_settings_are_rejected(change: dict[str, Any], message: str) 
         Catalogue.model_validate(data | change)
 
 
-def test_only_the_default_chat_model_is_on_a_socket() -> None:
-    assert [n for n, e in get_catalogue().models.items() if e.unix_socket] == ["qwen3.5-9b"]
+def test_the_vllm_models_are_the_ones_on_a_socket() -> None:
+    models = get_catalogue().models
+    on_a_socket = {name for name, entry in models.items() if entry.unix_socket}
+    assert on_a_socket == {name for name, entry in models.items() if entry.runtime == "vllm"}

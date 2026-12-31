@@ -11,16 +11,16 @@ uv sync
 uv run python -m app        # the address in config/models.yaml: http://127.0.0.1:9100
 ```
 
-`uv run uvicorn app.main:app --port <port>` works too. A model server also answers on its own port on
-`127.0.0.1`, for use on this machine only (the benchmarks do), except one on a
-[Unix socket](../README.md#servers-without-a-network): the gateway is the way to that one. `/health` shows it
-as `http://<name>.socket/v1`, an address only the gateway can use.
+`uv run uvicorn app.main:app --port <port>` works too. The gateway is the way to the vLLM models, which
+listen on [Unix sockets](../README.md#servers-without-a-network); `/health` shows one as
+`http://<name>.socket/v1`, an address only the gateway can use. SGLang and llama.cpp servers also answer on
+their own port on `127.0.0.1`, as does a vLLM model started with `--tcp` (the benchmarks need that).
 
 ## Which models it serves
 
 Starting a model registers it: the gateway reads the labels the launcher puts on each container.
 
-- `up` (or a `run.sh` script) registers the model at the port it was started with. A model that is not in the
+- `up` (or a `run.sh` script) registers the model at the socket or port it was started with. A model that is not in the
   catalogue is served under its container's name and its model id.
 - `down` removes it, as does `docker stop` or a server that exits. Either change takes a few seconds to show.
 - A local model is served only while registered. Something else answering on its port is not taken for it.

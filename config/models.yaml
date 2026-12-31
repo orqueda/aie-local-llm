@@ -20,8 +20,9 @@
 #   startup_gib  what a server takes before it measures the free memory (SGLang); part of host_gib
 # Figures marked "estimate" have not been measured at this size.
 #
-# "unix_socket: true" (vLLM only) gives the server no network at all: it listens on a socket that only your
-# user can open, and the gateway is the way to it. "up --tcp" publishes its port instead.
+# "unix_socket: true" (vLLM only, set by every vLLM template) gives the server no network at all: it listens
+# on a socket that only your user can open, and the gateway is the way to it. "up --tcp" publishes the
+# entry's port instead.
 # A server run elsewhere takes "base_url" and no runtime: the gateway routes to it, the launcher ignores it.
 # Ports: gateway 9100; chat and decision 8000-8009; embedding, reranking and parsing 8010-8019;
 # SGLang chat 30000.
@@ -85,6 +86,7 @@ templates:
     role: chat  # chat | decision | embed | rerank | parse: routing and health grouping
     kind: chat  # chat | embeddings | classify | systemone: the API the server speaks
     runtime: vllm  # vllm | sglang | llamacpp: how the command is built and memory is capped
+    unix_socket: true
     image: vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
     max_model_len: 32768
     env_prefix: CHAT_
@@ -97,6 +99,7 @@ templates:
     role: chat
     kind: chat
     runtime: vllm
+    unix_socket: true
     image: vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
     max_model_len: 4096
     env_prefix: VLLM_
@@ -157,6 +160,7 @@ templates:
     role: embed
     kind: embeddings
     runtime: vllm
+    unix_socket: true
     # The NVFP4 checkpoints need vLLM 0.34.0.
     image: vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
     max_model_len: 32768
@@ -177,6 +181,7 @@ templates:
     role: rerank
     kind: classify
     runtime: vllm
+    unix_socket: true
     image: vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
     max_model_len: 32768
     env_prefix: NEMOTRON_RERANK_
@@ -199,6 +204,7 @@ templates:
     role: parse
     kind: chat
     runtime: vllm
+    unix_socket: true
     # On 0.34.0 this model starts only with more memory than on 0.33.0.
     image: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
     max_model_len: 16384
@@ -216,8 +222,7 @@ models:
     description: Qwen3.5-9B, the default small chat model. Thinking off unless a request turns it on.
     model: Qwen/Qwen3.5-9B
     revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
-    port: 8000  # with "up --tcp"
-    unix_socket: true
+    port: 8000
     memory: {gpu_gib: 35, host_gib: 5}
     flags:
       --reasoning-parser: qwen3
@@ -264,7 +269,10 @@ models:
     model: nvidia/Qwen3.8-27B-NVFP4
     revision: 482ca0f3832238542f8f5295dde86b5f22711d80
     port: 8005
-    memory: {gpu_gib: 32, host_gib: 8}  # estimate
+    # Each sequence takes a block of the KV cache's memory. vLLM's default of 256 needs more than this,
+    # and 128 did not fit in 32 GiB (124 blocks).
+    max_num_seqs: 128
+    memory: {gpu_gib: 34, host_gib: 8}
     flags: &qwen38-flags
       --kv-cache-dtype: fp8
       # Text only: the image and video parts are not loaded.
