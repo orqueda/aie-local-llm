@@ -25,13 +25,14 @@ there (never export a token directly on the command line, where it would land in
 # edit .env and set HF_TOKEN=hf_xxx  # https://huggingface.co/docs/hub/en/security-tokens
 ```
 
-The launch script loads the repo-root `.env` itself and passes `HF_TOKEN` through to the container by
-name — no need to export it in your shell.
+The download step below loads the repo-root `.env` itself — no need to export the token in your shell.
+The model server is not given it.
 
 ## 1. Launch vLLM with this model
 
 ```bash
 cd aie-local-llm
+uv run python -m app.aux_models fetch parse   # once: the image and the weights
 bash docker/nemotron-parse/run.sh
 ```
 
@@ -52,8 +53,7 @@ If it doesn't come up, check the logs: `docker logs aie-local-llm-parse`.
 The script also turns on speculative decoding with the small draft model that ships in the model's
 repository (`dflash2/`), which made parsing about 1.4 to 3.6 times faster here with the same text output.
 `NEMOTRON_PARSE_DRAFT_TOKENS` sets the number of tokens drafted per step (default 16, up to 32); set it to
-`0` to turn the draft off. On a first run the script downloads the model before starting the server,
-because vLLM loads the draft from a local folder.
+`0` to turn the draft off. `fetch` downloads the draft with the model.
 
 > **Memory note:** `--gpu-memory-utilization` is a fraction of this box's *entire* unified memory pool,
 > not of this model's own (small) size. The catalogue gives the parser `gpu_gib: 4.9`, a fraction of 0.04
@@ -143,7 +143,7 @@ uvx --from 'huggingface_hub[cli]' hf cache rm model/nvidia/Nemotron-3.5-Parse --
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `docker logs` shows a CUDA OOM during model load | Another engine/model container is still running and holding memory | `docker ps` / `bash docker/stop.sh`, then retry |
-| `/health` never returns 200 | Model still downloading/loading | `docker logs -f aie-local-llm-parse` and wait |
+| `/health` never returns 200 | Model still loading | `docker logs -f aie-local-llm-parse` and wait |
 | Measured GPU memory is far above the ~3-4 GB expected | `--gpu-memory-utilization` set too high for this box's unified memory pool (see the note in step 1) | Lower `NEMOTRON_PARSE_GPU_MEMORY_UTILIZATION` and relaunch |
 | Server fails to load with an architecture/trust error | Image predates this model, or `--trust-remote-code` was removed from the entry's flags | Keep `--trust-remote-code` in `config/models.yaml`; pull a newer `vllm/vllm-openai` tag if needed |
 | `docker logs` shows "sending unauthenticated requests to the HF Hub" | `HF_TOKEN` isn't set in `.env` | Set it in `.env` (see step 0), then `bash docker/stop.sh` and relaunch |

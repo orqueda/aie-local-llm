@@ -5,6 +5,8 @@
 # VLLM_MODEL, VLLM_PORT, VLLM_MAX_MODEL_LEN, VLLM_GPU_MEMORY_UTILIZATION, VLLM_EXTRA_ARGS and
 # VLLM_LMCACHE_IMAGE override the file. LMCACHE_MAX_LOCAL_CPU_SIZE sets the size of the cache in host
 # memory, in GB. Arguments are passed on.
+#
+# A start downloads nothing. Once first: uv run python -m app.aux_models fetch qwen2.5-3b-lmcache
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."

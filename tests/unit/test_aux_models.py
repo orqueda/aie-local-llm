@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ import pytest
 
 from app.aux_models.__main__ import main
 from app.aux_models.config import Options, Server, flag_args, resolve
+from app.aux_models.hub import HubError, Repo
 from app.aux_models.launcher import (
     GPU_LABEL,
     HOST_LABEL,
@@ -64,11 +66,10 @@ class FakeDocker:
         self.calls: list[list[str]] = []
         self.containers: dict[str, dict[str, str]] = {}
         self.images_present = True
+        self.hub = FakeHub(home)
         self.publish = "127.0.0.1"
         self.network = "none"
         """What docker says the network of a container started without one is."""
-        self.has_draft = True
-        self.has_model = True
         self.exit_on_logs = False
         self.log = "INFO starting\n"
         self.followed: list[str] = []
@@ -82,6 +83,8 @@ class FakeDocker:
         code, out = 0, ""
         if call[:2] == ["image", "inspect"]:
             code = 0 if self.images_present else 1
+        elif call[0] == "pull":
+            self.images_present = True
         elif call[0] == "ps" and "--format" in call:
             out = "".join(self._row(n, c) for n, c in self.containers.items() if NAME_LABEL in c)
         elif call[0] == "ps":
@@ -92,12 +95,6 @@ class FakeDocker:
                 v.split("=", 1) for f, v in zip(call, call[1:], strict=False) if f == "--label"
             )
             self.containers[call[call.index("--name") + 1]] = labels
-        elif call[0] == "run" and "original/*" in call:
-            if self.has_model:
-                cache_model(self.home, "openai--gpt-oss-120b", call[call.index("original/*") - 1])
-        elif call[0] == "run" and any("snapshot_download" in a for a in call):
-            if self.has_draft:
-                cache_draft(self.home, call[-1] or "fetched")
         elif call[0] == "run":
             (self.templates / call[-1].removeprefix("/out/")).write_text("template")
         elif call[0] == "inspect":
@@ -125,6 +122,39 @@ class FakeDocker:
         return [c for c in self.calls if c[:2] == ["run", "-d"]]
 
 
+class FakeHub:
+    """Stands in for the Hub: a download writes the files of a complete repository."""
+
+    def __init__(self, home: Path) -> None:
+        self.home = home
+        self.sizes: dict[str, int] = {}
+        """Bytes each repository still has to download."""
+        self.downloads: list[Repo] = []
+        self.has_draft = True
+        self.complete = True
+        self.error = ""
+
+    def to_download(self, repo: Repo) -> int:
+        if self.error:
+            raise HubError(self.error)
+        return self.sizes.get(repo.name, 0)
+
+    def download(self, repo: Repo) -> None:
+        self.downloads.append(repo)
+        folder, revision = repo.name.replace("/", "--"), repo.revision or "fetched"
+        if repo.only:
+            cache_gguf(self.home, repo.only[0], folder, revision)
+        else:
+            missing = "" if self.complete else "model-2.safetensors"
+            cache_model(self.home, folder, revision, missing=missing)
+            if repo.name.endswith("Parse") and self.has_draft:
+                cache_draft(self.home, revision)
+        if repo.revision is None:
+            refs = self.home / f".cache/huggingface/hub/models--{folder}/refs"
+            refs.mkdir(exist_ok=True)
+            (refs / "main").write_text(revision)
+
+
 class FakeLog:
     """The followed log of a ``FakeDocker``'s container, which may exit while being followed."""
 
@@ -142,7 +172,7 @@ class FakeLog:
 
 def cache_draft(home: Path, revision: str, model: str = "nvidia--Nemotron-3.5-Parse") -> None:
     draft = home / f".cache/huggingface/hub/models--{model}/snapshots/{revision}/dflash2"
-    draft.mkdir(parents=True)
+    draft.mkdir(parents=True, exist_ok=True)
     (draft / "model.safetensors").touch()
 
 
@@ -157,14 +187,49 @@ def cache_model(home: Path, repo: str, revision: str, *, missing: str = "") -> N
             (snapshot / name).touch()
 
 
+def cache_gguf(
+    home: Path,
+    name: str = "Qwen3.8-27B-Q8_0.gguf",
+    repo: str = "ggml-org--Qwen3.8-27B-GGUF",
+    revision: str = "abc",
+) -> None:
+    snapshot = home / f".cache/huggingface/hub/models--{repo}/snapshots/{revision}"
+    snapshot.mkdir(parents=True, exist_ok=True)
+    (snapshot / name).touch()
+
+
+def fetch_everything(docker: FakeDocker) -> None:
+    """Put on the fake machine what every entry needs to start."""
+    launcher = make_launcher(docker)
+    for name in CATALOGUE.models:
+        wanted = server(name)
+        for repo in launcher._repos(wanted):
+            docker.hub.download(repo)
+        if wanted.chat_template:
+            (docker.templates / launcher.template_name(wanted)).write_text("template")
+    docker.hub.downloads.clear()
+    vocabulary = docker.home / ".cache/aux/tiktoken/vocab"
+    vocabulary.parent.mkdir(parents=True)
+    vocabulary.write_bytes(b"vocabulary")
+
+
 @pytest.fixture
-def docker(tmp_path: Path) -> Iterator[FakeDocker]:
+def bare(tmp_path: Path) -> Iterator[FakeDocker]:
+    """A machine with no image and no model."""
     (tmp_path / "templates").mkdir()
-    cache_model(tmp_path / "home", "Qwen--Qwen3.5-9B", str(QWEN_REVISION))
     fake = FakeDocker(tmp_path / "home", tmp_path / "templates")
+    fake.images_present = False
     with tempfile.TemporaryDirectory(prefix="aie-", dir="/tmp") as sockets:
         fake.sockets = Path(sockets) / "sockets"
         yield fake
+
+
+@pytest.fixture
+def docker(bare: FakeDocker) -> FakeDocker:
+    """A machine where everything has been fetched."""
+    bare.images_present = True
+    fetch_everything(bare)
+    return bare
 
 
 def make_launcher(docker: FakeDocker, **kwargs: Any) -> Launcher:
@@ -182,12 +247,20 @@ def make_launcher(docker: FakeDocker, **kwargs: Any) -> Launcher:
         "download": lambda url: b"vocabulary",
         "follow": docker.follow,
         "socket_dir": str(docker.sockets),
+        "hub": docker.hub,
+        "disk_free": lambda path: 10**12,
     }
     return Launcher("~/.cache/aux", **{**defaults, **kwargs})
 
 
 def flag(call: list[str], name: str) -> str:
     return call[call.index(name) + 1]
+
+
+def forget(docker: FakeDocker, model: str) -> None:
+    """Remove a repository from the fake cache."""
+    repo = f"models--{model.replace('/', '--')}"
+    shutil.rmtree(docker.home / ".cache/huggingface/hub" / repo)
 
 
 # --------------------------------------------------------------------------------------------
@@ -250,8 +323,8 @@ def test_decision_model_command_pins_its_revision_and_memory(docker: FakeDocker)
     )
     assert flag(command, "--context-length") == "16384"
     assert "--enable-metrics" in command
-    # The chat template's flags do not apply, and a first start must be able to reach the Hub.
-    assert "--dtype" not in command and "HF_HUB_OFFLINE=1" not in command
+    # The chat template's flags do not apply.
+    assert "--dtype" not in command and "HF_HUB_OFFLINE=1" in command
 
 
 def test_flag_values_are_rendered_and_ranges_expanded() -> None:
@@ -344,13 +417,14 @@ def test_memory_becomes_a_fraction_of_this_machine(docker: FakeDocker) -> None:
 
 
 @pytest.mark.parametrize(("name", "port"), [("embed-8b", 8010), ("rerank-8b", 8011)])
-def test_command_publishes_on_loopback_and_passes_the_token_by_name(
+def test_command_publishes_on_loopback_and_keeps_the_token_out(
     docker: FakeDocker, name: str, port: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HF_TOKEN", "hf_secret_value")
     command = make_launcher(docker).command(server(name, env=os.environ))
     assert flag(command, "-p") == f"127.0.0.1:{port}:8000"
-    assert "HF_TOKEN" in command and "hf_secret_value" not in " ".join(command)
+    assert "HF_TOKEN" not in command and "hf_secret_value" not in " ".join(command)
+    assert "HF_HUB_OFFLINE=1" in command and flag(command, "--pull") == "never"
     assert flag(command, "--name") == f"aie-local-llm-{name}"
     assert flag(command, "--user") == f"{os.getuid()}:{os.getgid()}"
     assert f"{docker.home}/.cache/aux:/tmp/.cache" in command and "--rm" in command
@@ -450,14 +524,7 @@ def test_sglang_forced_into_too_little_memory_is_given_all_of_it(
     assert flag(launcher.command(server("kev-4b")), "--mem-fraction-static") == "1"
 
 
-def cache_gguf(home: Path) -> None:
-    snapshot = home / ".cache/huggingface/hub/models--ggml-org--Qwen3.8-27B-GGUF/snapshots/abc"
-    snapshot.mkdir(parents=True)
-    (snapshot / "Qwen3.8-27B-Q8_0.gguf").touch()
-
-
 def test_llamacpp_command_reads_the_cached_file(docker: FakeDocker) -> None:
-    cache_gguf(docker.home)
     command = make_launcher(docker).command(server("qwen3.8-27b-gguf"))
     assert flag(command, "-p") == "127.0.0.1:8002:8080"
     assert f"{docker.home}/.cache/huggingface:/hf:ro" in command and "HF_TOKEN" not in command
@@ -467,7 +534,10 @@ def test_llamacpp_command_reads_the_cached_file(docker: FakeDocker) -> None:
 
 
 def test_llamacpp_file_that_is_not_downloaded_is_reported(docker: FakeDocker) -> None:
-    with pytest.raises(LauncherError, match="hf download ggml-org/Qwen3.8-27B-GGUF"):
+    forget(docker, "ggml-org/Qwen3.8-27B-GGUF")
+    with pytest.raises(LauncherError, match="fetch qwen3.8-27b-gguf"):
+        make_launcher(docker).command(server("qwen3.8-27b-gguf"))
+    with pytest.raises(LauncherError, match="model file is not in the cache"):
         make_launcher(docker).up([server("qwen3.8-27b-gguf")])
     assert not docker.server_calls()
 
@@ -475,58 +545,6 @@ def test_llamacpp_file_that_is_not_downloaded_is_reported(docker: FakeDocker) ->
 # --------------------------------------------------------------------------------------------
 # up, wait, down, status
 # --------------------------------------------------------------------------------------------
-
-
-def test_up_pulls_only_a_missing_image(docker: FakeDocker) -> None:
-    make_launcher(docker).up([server("embed-8b")])
-    assert not any(c[0] == "pull" for c in docker.calls)
-    docker.images_present = False
-    make_launcher(docker).up([server("embed-1b")])
-    assert any(c[0] == "pull" for c in docker.calls)
-
-
-def test_rerank_template_is_kept_per_model_and_revision(docker: FakeDocker) -> None:
-    launcher = make_launcher(docker)
-    rerank = server("rerank-8b")
-    launcher.up([rerank])
-    name = flag(docker.server_calls()[0], "--chat-template")
-    assert name == f"/templates/{launcher.template_name(rerank)}" and str(rerank.revision) in name
-
-    def generated() -> int:
-        return sum("--entrypoint" in c for c in docker.calls)
-
-    launcher.down()
-    launcher.up([rerank])
-    assert generated() == 1  # cached
-    other = wrapper(
-        "rerank-8b", "NEMOTRON_RERANK_", MODEL="org/other", GPU_MEMORY_UTILIZATION="0.1"
-    )
-    launcher.down()
-    launcher.up([other])
-    launcher.down()
-    launcher.up([other])
-    assert generated() == 3  # without a revision, every start
-
-
-def test_missing_draft_is_downloaded_before_the_server_starts(docker: FakeDocker) -> None:
-    make_launcher(docker).up([server("parse")])
-    kinds = [c[0] for c in docker.calls if c[0] == "run"]
-    assert len(kinds) == 2 and docker.calls.index(docker.server_calls()[0]) > 0
-    download = next(c for c in docker.calls if "--entrypoint" in c)
-    assert download[-2:] == ["nvidia/Nemotron-3.5-Parse", PARSE_REVISION]
-
-
-def test_cached_draft_is_not_downloaded(docker: FakeDocker) -> None:
-    cache_draft(docker.home, str(PARSE_REVISION))
-    make_launcher(docker).up([server("parse")])
-    assert not any("--entrypoint" in c for c in docker.calls)
-
-
-def test_model_without_a_draft_is_reported(docker: FakeDocker) -> None:
-    docker.has_draft = False
-    with pytest.raises(LauncherError, match="DRAFT_TOKENS=0"):
-        make_launcher(docker).up([server("parse")])
-    assert not docker.server_calls()
 
 
 def test_up_refuses_a_taken_name_or_port(docker: FakeDocker) -> None:
@@ -715,9 +733,9 @@ def test_the_check_is_repeated_at_the_head_of_the_queue(docker: FakeDocker) -> N
 
 
 def test_up_leaves_the_queue_after_a_failure(docker: FakeDocker) -> None:
-    docker.has_draft = False
+    docker.publish = "0.0.0.0"
     launcher = make_launcher(docker)
-    with pytest.raises(LauncherError, match="DRAFT_TOKENS=0"):
+    with pytest.raises(LauncherError, match="beyond loopback"):
         launcher.up([server("parse"), server("embed-8b")])
     assert not launcher.queue.tickets()
 
@@ -759,36 +777,22 @@ def test_other_chat_models_have_their_parsers(
     command = make_launcher(docker).command(server(name))
     assert flag(command, "--reasoning-parser") == reasoning
     assert flag(command, "--tool-call-parser") == tools
-    assert not any(part.startswith(("TIKTOKEN", "HF_HUB_OFFLINE")) for part in command)
+    assert not any(part.startswith("TIKTOKEN") for part in command)
 
 
-def test_model_is_downloaded_without_the_skipped_paths_before_an_offline_start(
-    docker: FakeDocker,
-) -> None:
-    make_launcher(docker).up([chat_server()])
-    download = next(c for c in docker.calls if "original/*" in c)
-    assert download[-4:] == [
-        "openai/gpt-oss-120b",
-        str(chat_server().revision),
-        "original/*",
-        "metal/*",
-    ]
-    assert docker.calls.index(download) < docker.calls.index(docker.server_calls()[0])
+def test_fetch_leaves_out_the_skipped_paths(docker: FakeDocker) -> None:
+    make_launcher(docker).fetch([chat_server()])
+    (repo,) = docker.hub.downloads
+    assert repo == Repo(
+        "openai/gpt-oss-120b", chat_server().revision, skip=("original/*", "metal/*")
+    )
 
 
-@pytest.mark.parametrize("missing", ["", "model-2.safetensors", "tokenizer.json"])
-def test_only_an_incomplete_model_is_downloaded(docker: FakeDocker, missing: str) -> None:
-    revision = str(chat_server().revision)
-    cache_model(docker.home, "openai--gpt-oss-120b", revision, missing=missing)
-    make_launcher(docker).up([chat_server()])
-    assert any("original/*" in c for c in docker.calls) == bool(missing)
-
-
-def test_a_download_that_leaves_the_model_incomplete_stops_the_start(docker: FakeDocker) -> None:
-    docker.has_model = False
-    with pytest.raises(LauncherError, match="incomplete"):
-        make_launcher(docker).up([chat_server()])
-    assert not docker.server_calls()
+def test_fetch_that_leaves_the_model_incomplete_is_reported(docker: FakeDocker) -> None:
+    forget(docker, "openai/gpt-oss-120b")
+    docker.hub.complete = False
+    with pytest.raises(LauncherError, match="weights are not all in the cache, even after"):
+        make_launcher(docker).fetch([chat_server()])
 
 
 def test_cache_file_is_downloaded_once_and_checked(docker: FakeDocker) -> None:
@@ -798,24 +802,26 @@ def test_cache_file_is_downloaded_once_and_checked(docker: FakeDocker) -> None:
         fetched.append(url)
         return b"vocabulary"
 
-    launcher = make_launcher(docker, download=download)
-    launcher.up([chat_server()])
     target = docker.home / ".cache/aux/tiktoken/vocab"
+    target.unlink()
+    launcher = make_launcher(docker, download=download)
+    launcher.fetch([chat_server()])
     assert target.read_bytes() == b"vocabulary"
-    launcher.down()
-    launcher.up([chat_server()])
+    launcher.fetch([chat_server()])
     assert len(fetched) == 1
-    launcher.down()
     target.write_bytes(b"damaged")
-    launcher.up([chat_server()])
+    with pytest.raises(LauncherError, match="a file it needs"):
+        launcher.up([chat_server()])
+    launcher.fetch([chat_server()])
     assert len(fetched) == 2 and target.read_bytes() == b"vocabulary"
 
 
-def test_cache_file_with_the_wrong_checksum_stops_the_start(docker: FakeDocker) -> None:
+def test_cache_file_with_the_wrong_checksum_is_not_kept(docker: FakeDocker) -> None:
+    target = docker.home / ".cache/aux/tiktoken/vocab"
+    target.unlink()
     with pytest.raises(LauncherError, match="checksum"):
-        make_launcher(docker).up([chat_server(sha_of=b"something else")])
-    assert not docker.server_calls()
-    assert not (docker.home / ".cache/aux/tiktoken/vocab").exists()
+        make_launcher(docker).fetch([chat_server(sha_of=b"something else")])
+    assert not target.exists()
 
 
 @pytest.mark.parametrize("path", ["/etc/x", "../x", "a/../../x"])
@@ -888,6 +894,8 @@ def test_cli_up_check_wait_status_down(
         ["up", "embed-8b", "parse", "--port", "8100"],
         ["up", "parse", "--text-only"],
         ["check", "nope"],
+        ["fetch", "nope"],
+        ["fetch", "embed-8b", "parse", "--model", "org/x"],
     ],
 )
 def test_cli_reports_mistakes(docker: FakeDocker, argv: list[str]) -> None:
@@ -992,35 +1000,22 @@ def test_stop_script_stops_the_project_containers(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------------------------
 
 
-def offline(docker: FakeDocker, **kwargs: Any) -> Launcher:
-    return make_launcher(docker, offline=True, started_by="gateway", **kwargs)
+def fetched(docker: FakeDocker) -> list[object]:
+    """What would pull an image or download a model."""
+    return [c for c in docker.calls if c[0] == "pull"] + list(docker.hub.downloads)
 
 
-def fetched(docker: FakeDocker) -> list[list[str]]:
-    """Calls that would pull an image or download a model."""
-    return [
-        c
-        for c in docker.calls
-        if c[0] == "pull" or any("snapshot_download" in argument for argument in c)
-    ]
-
-
-def test_an_offline_start_cannot_reach_the_hub_or_a_registry(docker: FakeDocker) -> None:
-    embed = server("embed-8b")
-    cache_model(docker.home, "nvidia--Nemotron-3.5-Embed-8B-BF16", str(embed.revision))
-    offline(docker).up([embed])
+def test_a_start_cannot_reach_the_hub_or_a_registry(docker: FakeDocker) -> None:
+    make_launcher(docker, started_by="gateway").up([server("embed-8b")])
     (call,) = docker.server_calls()
-    assert flag(call, "--pull") == "never"
-    assert "HF_HUB_OFFLINE=1" in call
-    assert not fetched(docker)
-    (container,) = offline(docker).containers()
+    assert flag(call, "--pull") == "never" and "HF_HUB_OFFLINE=1" in call
+    assert "HF_TOKEN" not in call and not fetched(docker)
+    (container,) = make_launcher(docker).containers()
     assert container.started_by == "gateway"
 
 
 def test_a_start_by_hand_is_not_marked_as_the_gateways(docker: FakeDocker) -> None:
     make_launcher(docker).up([server("embed-8b")])
-    (call,) = docker.server_calls()
-    assert "--pull" not in call and "HF_HUB_OFFLINE=1" not in call
     assert make_launcher(docker).containers()[0].started_by == ""
 
 
@@ -1030,45 +1025,198 @@ def test_a_start_by_hand_is_not_marked_as_the_gateways(docker: FakeDocker) -> No
         ("embed-8b", "no image", "image is not on this machine"),
         ("embed-8b", "no model", "weights are not all in the cache"),
         ("embed-8b", "a shard short", "weights are not all in the cache"),
+        ("kev-4b", "no base", "weights are not all in the cache"),
         ("parse", "no draft", "draft model is not in the cache"),
-        ("gpt-oss-120b", "no file", "a file it needs"),
-        ("qwen3.8-27b-gguf", "nothing", "model file is not in the cache"),
+        ("gpt-oss-120b", "as it is", "a file it needs"),
+        ("rerank-8b", "no template", "chat template has not been generated"),
+        ("qwen3.8-27b-gguf", "no model", "model file is not in the cache"),
     ],
 )
-def test_nothing_is_downloaded_for_an_offline_start(
+def test_nothing_is_downloaded_for_a_start(
     docker: FakeDocker, name: str, arrange: str, reason: str
 ) -> None:
     wanted = server(name)
-    repo = wanted.model.replace("/", "--")
-    docker.images_present = arrange != "no image"
-    if arrange != "no model" and name != "qwen3.8-27b-gguf":
-        missing = "model-2.safetensors" if arrange == "a shard short" else ""
-        cache_model(docker.home, repo, str(wanted.revision), missing=missing)
-    with pytest.raises(LauncherError, match=reason):
-        offline(docker).up([wanted])
+    snapshot = make_launcher(docker)._snapshot(wanted.model, str(wanted.revision))
+    if arrange == "no image":
+        docker.images_present = False
+    elif arrange == "no model":
+        forget(docker, wanted.model)
+    elif arrange == "a shard short":
+        (snapshot / "model-2.safetensors").unlink()
+    elif arrange == "no base":
+        assert wanted.base
+        forget(docker, wanted.base[0])
+    elif arrange == "no draft":
+        shutil.rmtree(snapshot / "dflash2")
+    elif arrange == "no template":
+        shutil.rmtree(docker.templates)
+    with pytest.raises(LauncherError, match=reason) as refused:
+        make_launcher(docker).up([wanted])
+    assert f"uv run python -m app.aux_models fetch {name}" in str(refused.value)
     assert not fetched(docker) and not docker.server_calls()
 
 
-def test_an_adapter_needs_the_model_it_was_trained_on(docker: FakeDocker) -> None:
+def test_nothing_starts_if_one_of_several_is_missing(docker: FakeDocker) -> None:
+    forget(docker, server("embed-1b").model)
+    with pytest.raises(LauncherError, match="fetch embed-1b"):
+        make_launcher(docker).up([server("embed-8b"), server("embed-1b")])
+    assert not docker.server_calls() and not make_launcher(docker).queue.tickets()
+
+
+def test_an_adapter_needs_the_pinned_revision_of_its_base(docker: FakeDocker) -> None:
     decider = server("kev-4b")
-    hub = docker.home / ".cache/huggingface/hub"
-    snapshot = hub / f"models--jaredpalmer--kev-4b/snapshots/{decider.revision}"
-    snapshot.mkdir(parents=True)
-    for name in ("adapter_model.safetensors", "tokenizer_config.json"):
-        (snapshot / name).touch()
-    (snapshot / "adapter_config.json").write_text('{"base_model_name_or_path": "org/base"}')
-    launcher = offline(docker)
-    assert launcher.missing(launcher.sized(decider)) == "its weights are not all in the cache"
-    cache_model(docker.home, "org--base", "abc")
-    assert launcher.missing(launcher.sized(decider)) is None
+    assert decider.base == ("Qwen/Qwen3.5-4B-Base", "1001bb4d826a52d1f399e183466143f4da7b741b")
+    launcher = make_launcher(docker)
+    assert launcher.missing(decider) is None
+    forget(docker, decider.base[0])
+    cache_model(docker.home, "Qwen--Qwen3.5-4B-Base", "another")
+    assert launcher.missing(decider) == "its weights are not all in the cache"
 
 
-def test_an_offline_chat_template_is_made_without_a_network(docker: FakeDocker) -> None:
+# --------------------------------------------------------------------------------------------
+# Fetching
+# --------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name", ["embed-8b", "rerank-8b", "parse", "kev-4b", "qwen3.5-9b", "qwen3.8-27b-gguf"]
+)
+def test_fetch_gets_what_a_start_needs(bare: FakeDocker, name: str) -> None:
+    lines: list[str] = []
+    wanted = server(name)
+    launcher = make_launcher(bare, echo=lines.append)
+    with pytest.raises(LauncherError, match="not started"):
+        launcher.up([wanted])
+    launcher.fetch([wanted])
+    assert f"{name} is ready to start" in lines and not bare.server_calls()
+    assert [c for c in bare.calls if c[0] == "pull"] == [["pull", wanted.image]]
+    launcher.up([wanted])
+    assert len(bare.server_calls()) == 1
+
+
+def test_fetch_gets_an_adapters_base_and_the_gguf_alone(bare: FakeDocker) -> None:
+    make_launcher(bare).fetch([server("kev-4b"), server("qwen3.8-27b-gguf")])
+    assert [r.name for r in bare.hub.downloads] == [
+        "jaredpalmer/kev-4b",
+        "Qwen/Qwen3.5-4B-Base",
+        "ggml-org/Qwen3.8-27B-GGUF",
+    ]
+    assert bare.hub.downloads[-1].only == ("Qwen3.8-27B-Q8_0.gguf",)
+
+
+def test_fetch_follows_an_unlisted_adapter_to_its_base(bare: FakeDocker) -> None:
+    adapter = server("kev-4b", options=Options(model="org/adapter", memory_gib=11))
+    plain = bare.hub.download
+
+    def download(repo: Repo) -> None:
+        plain(repo)
+        if repo.name == "org/adapter":
+            snapshot = bare.home / ".cache/huggingface/hub/models--org--adapter/snapshots/fetched"
+            (snapshot / "adapter_config.json").write_text('{"base_model_name_or_path": "org/b"}')
+
+    bare.hub.download = download  # type: ignore[method-assign]
+    make_launcher(bare).fetch([adapter])
+    assert [r.name for r in bare.hub.downloads] == ["org/adapter", "org/b"]
+
+
+def test_fetch_makes_a_template_without_a_network_and_keeps_it(bare: FakeDocker) -> None:
+    launcher = make_launcher(bare)
     rerank = server("rerank-8b")
-    cache_model(docker.home, "nvidia--Nemotron-3.5-Rerank-8B-BF16", str(rerank.revision))
-    offline(docker).up([rerank])
-    made = next(c for c in docker.calls if "--entrypoint" in c)
-    assert flag(made, "--network") == "none" and "HF_HUB_OFFLINE=1" in made
+
+    def made() -> list[list[str]]:
+        return [c for c in bare.calls if "--entrypoint" in c]
+
+    launcher.fetch([rerank])
+    launcher.fetch([rerank])
+    (call,) = made()  # kept for its revision
+    assert flag(call, "--network") == "none" and "HF_HUB_OFFLINE=1" in call
+    assert "HF_TOKEN" not in call
+    other = server("rerank-8b", options=Options(model="org/other", memory_gib=9))
+    launcher.fetch([other])
+    launcher.fetch([other])
+    assert len(made()) == 3  # without a revision, every fetch
+    launcher.up([rerank])
+    name = flag(bare.server_calls()[0], "--chat-template")
+    assert name == f"/templates/{launcher.template_name(rerank)}" and str(rerank.revision) in name
+
+
+def test_fetch_reports_a_missing_draft(bare: FakeDocker) -> None:
+    bare.hub.has_draft = False
+    with pytest.raises(LauncherError, match="DRAFT_TOKENS=0"):
+        make_launcher(bare).fetch([server("parse")])
+
+
+def test_a_fetch_dry_run_only_reports(bare: FakeDocker) -> None:
+    lines: list[str] = []
+    bare.hub.sizes = {"jaredpalmer/kev-4b": 130_000_000, "Qwen/Qwen3.5-4B-Base": 8_200_000_000}
+    make_launcher(bare, echo=lines.append).fetch(
+        [server("kev-4b"), server("gpt-oss-120b")], dry_run=True
+    )
+    report = "\n".join(lines)
+    assert "lmsysorg/sglang:v0.5.23  to pull" in report
+    assert "jaredpalmer/kev-4b @ 591dcb5b  130.0 MB to download" in report
+    assert "tiktoken/o200k_base.tiktoken  to download" in report
+    assert "Model files to download: 8.3 GB; free on disk: 1000.0 GB" in report
+    assert not fetched(bare) and not any(c[0] == "run" for c in bare.calls)
+
+
+def test_fetch_refuses_what_would_not_fit_on_the_disk(bare: FakeDocker) -> None:
+    bare.hub.sizes = {"nvidia/Nemotron-3.5-Embed-8B-BF16": 17_000_000_000}
+    with pytest.raises(LauncherError, match="not enough disk space for 17.0 GB"):
+        make_launcher(bare, disk_free=lambda path: 10**9).fetch([server("embed-8b")])
+    assert not fetched(bare)
+
+
+def test_fetch_reports_a_failed_download(bare: FakeDocker) -> None:
+    bare.hub.error = "could not look up x: 401"
+    with pytest.raises(LauncherError, match="401"):
+        make_launcher(bare).fetch([server("embed-8b")])
+
+
+def test_fetch_names_the_revisions_no_entry_pins_and_keeps_them(docker: FakeDocker) -> None:
+    lines: list[str] = []
+    wanted = server("embed-8b")
+    cache_model(docker.home, "nvidia--Nemotron-3.5-Embed-8B-BF16", "0ld")
+    launcher = make_launcher(docker, echo=lines.append)
+    launcher.fetch([wanted], pinned={wanted.model: {wanted.revision}})
+    assert "uv run hf cache rm 0ld" in lines[-1] and str(wanted.revision) not in lines[-1]
+    assert launcher._snapshot(wanted.model, "0ld").is_dir()
+    # A revision asked for by name is not one to remove.
+    lines.clear()
+    other = server("embed-8b", options=Options(revision="0ld"))
+    launcher.fetch([other], pinned={wanted.model: {wanted.revision}})
+    assert not any("cache rm" in line for line in lines)
+    # An entry that follows the default branch asks for no revision in particular.
+    lines.clear()
+    launcher.fetch([wanted], pinned={wanted.model: {wanted.revision, None}})
+    assert not any("cache rm" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("argv", "repos", "command"),
+    [
+        (["--model", "org/other"], ["org/other"], "fetch qwen3.5-9b --model org/other"),
+        (["--revision", "abc"], ["Qwen/Qwen3.5-9B"], "fetch qwen3.5-9b --revision abc"),
+        (["--image", "vllm:test"], ["Qwen/Qwen3.5-9B"], "fetch qwen3.5-9b --image vllm:test"),
+    ],
+)
+def test_the_suggested_command_fetches_what_was_asked_for(
+    bare: FakeDocker, argv: list[str], repos: list[str], command: str
+) -> None:
+    variables = {"--model": "VLLM_MODEL", "--revision": "VLLM_REVISION", "--image": "VLLM_IMAGE"}
+    env = {variables[argv[0]]: argv[1], "VLLM_GPU_MEMORY_UTILIZATION": "0.2"}
+    wanted = resolve(CATALOGUE, "qwen3.5-9b", env=env, env_prefix="VLLM_", named=False)
+    with pytest.raises(LauncherError, match=command):
+        make_launcher(bare).up([wanted])
+    assert main(["fetch", "qwen3.5-9b", *argv], make_launcher(bare)) == 0
+    assert [r.name for r in bare.hub.downloads] == repos
+    make_launcher(bare).up([wanted])
+
+
+def test_cli_fetches_another_gguf_file(bare: FakeDocker) -> None:
+    argv = ["fetch", "qwen3.8-27b-gguf", "--gguf", "other.gguf"]
+    assert main(argv, make_launcher(bare)) == 0
+    assert bare.hub.downloads == [Repo("ggml-org/Qwen3.8-27B-GGUF", None, only=("other.gguf",))]
 
 
 # --------------------------------------------------------------------------------------------
@@ -1105,7 +1253,7 @@ def test_asking_for_a_port_publishes_one_instead(
 
     assert flag(command, "-p") == f"127.0.0.1:{port}:8000"
     assert "--network" not in command and "--uds" not in command
-    assert "HF_TOKEN" in command and f"{PORT_LABEL}={port}" in command
+    assert "HF_TOKEN" not in command and f"{PORT_LABEL}={port}" in command
     assert not any(a.startswith(SOCKET_LABEL) for a in command)
 
 
@@ -1141,18 +1289,6 @@ def test_up_stops_a_socket_server_that_has_a_network(docker: FakeDocker) -> None
     with pytest.raises(LauncherError, match="has a network"):
         make_launcher(docker).up([server("qwen3.5-9b")])
     assert not docker.containers
-
-
-def test_up_does_not_start_a_socket_server_without_its_weights(docker: FakeDocker) -> None:
-    hub = docker.home / ".cache/huggingface/hub/models--Qwen--Qwen3.5-9B"
-    (hub / "snapshots" / str(QWEN_REVISION) / "model-2.safetensors").unlink()
-    with pytest.raises(
-        LauncherError, match=f"hf download Qwen/Qwen3.5-9B --revision {QWEN_REVISION}"
-    ):
-        make_launcher(docker).up([server("qwen3.5-9b")])
-    assert not docker.server_calls()
-    # With a port it has a network, and downloads what it lacks itself.
-    make_launcher(docker).up([server("qwen3.5-9b", options=Options(tcp=True))])
 
 
 def test_a_socket_path_that_is_too_long_is_refused(docker: FakeDocker) -> None:

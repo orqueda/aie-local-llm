@@ -6,6 +6,8 @@
 # VLLM_MODEL picks another model (one that is not in the file also needs VLLM_GPU_MEMORY_UTILIZATION or
 # --memory GIB). VLLM_PORT, VLLM_MAX_MODEL_LEN, VLLM_GPU_MEMORY_UTILIZATION, VLLM_IMAGE and VLLM_EXTRA_ARGS
 # override the file. Arguments are passed on: launcher options, or other model names.
+#
+# A start downloads nothing. Once first: uv run python -m app.aux_models fetch qwen3.5-9b
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."

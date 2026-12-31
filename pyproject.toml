@@ -18,6 +18,8 @@ dependencies = [
     "opentelemetry-sdk>=1.25",
     "opentelemetry-exporter-otlp-proto-http>=1.25",
     "pillow>=12.3",
+    "huggingface-hub>=1",
+    "httpx2>=2",
 ]
 
 [dependency-groups]

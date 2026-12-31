@@ -22,6 +22,7 @@ uv run ruff check . && uv run ruff format --check .   # lint and format check
 uv run mypy .                                         # static types (strict; see [tool.mypy])
 uv run python -m app                                  # gateway (address in config/models.yaml)
 uv run streamlit run ui/app.py --server.address 127.0.0.1 --server.port 8502
+uv run python -m app.aux_models fetch NAME  # download what a model needs; starts nothing
 uv run python -m app.aux_models up NAME   # start a model if it fits (list, check, status, down)
 bash docker/vllm/run.sh                   # or docker/sglang/run.sh, docker/vllm-lmcache/run.sh
 bash docker/stop.sh                       # stop every running model

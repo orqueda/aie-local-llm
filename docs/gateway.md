@@ -210,8 +210,8 @@ curl http://127.0.0.1:9100/v1/systemone -H "Content-Type: application/json" -d '
 - Each question's prompt, text included, can be up to 16,377 tokens. Every question reads the whole text
   again, so it is fast for short texts only: on this machine, three questions took about 0.1 s on 200 words,
   0.8 s on 2,000 and 7 s on 15,000 (measured against the server itself).
-- The first start needs access to Hugging Face. Below about 10.82 GiB of GPU memory the server still starts
-  but accepts shorter questions only.
+- `fetch kev-4b` downloads the adapter and the model it was trained on. Below about 10.82 GiB of GPU memory
+  the server still starts but accepts shorter questions only.
 
 ## Starting on request
 
@@ -230,9 +230,8 @@ curl http://127.0.0.1:9100/v1/embeddings -H "Content-Type: application/json" -H 
   `gateway.startup_timeout_seconds` (600) they get a 503 with `Retry-After`; the load goes on.
 - **The launcher does the start**, with its memory check and queue. The catalogue's settings apply; the
   variables that change a start by hand (`NEMOTRON_EMBED_PORT` and the like) do not.
-- **Nothing is downloaded.** The image and every file must already be on the machine, and the server runs
-  without access to Hugging Face. Start a new model by hand once first. The decision model needs that one
-  start: `hf download` alone is not enough for it.
+- **Nothing is downloaded.** The image and every file must already be on the machine
+  (`uv run python -m app.aux_models fetch NAME`), and the server runs without access to Hugging Face.
 - After a start fails, requests get the same answer for a minute. The gateway's log says why it failed.
 
 **Making room.** If the model does not fit, the gateway stops the models that have been unused longest, but only
@@ -303,7 +302,7 @@ Errors have the OpenAI shape, `{"error": {"message", "type", "param", "code"}}`:
 | `model_not_running` | not running; the message has the command that starts it |
 | `model_starting` | still loading; try again after `Retry-After` seconds |
 | `insufficient_memory` | does not fit, and no idle model may be stopped to make room |
-| `model_not_available` | something would have to be downloaded first |
+| `model_not_available` | the model has not been fetched |
 | `model_start_failed` | the start failed; see the gateway's log |
 | `model_stop_failed` | the stop failed; see the gateway's log |
 | `parser_busy` | every parse slot stayed taken: see [Document parsing](#limits) |

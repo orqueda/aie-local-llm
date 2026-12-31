@@ -24,20 +24,21 @@ there (never export a token directly on the command line, where it would land in
 # edit .env and set HF_TOKEN=hf_xxx  # https://huggingface.co/docs/hub/en/security-tokens
 ```
 
-The launch script loads the repo-root `.env` itself and passes `HF_TOKEN` through to the container by
-name — no need to export it in your shell.
+The download step below loads the repo-root `.env` itself — no need to export the token in your shell.
+The model server is not given it.
 
 ## 1. Launch vLLM with this model
 
 ```bash
 cd aie-local-llm
+uv run python -m app.aux_models fetch rerank-8b   # once: the image, the weights and the chat template
 bash docker/nemotron-rerank/run.sh
 ```
 
-Before pulling the image, the script generates a chat-template file from the model's own tokenizer and
-caches it under `docker/nemotron-rerank/.generated/`, one file per model and revision (gitignored — this is
-derived from the model, not source-controlled; delete the directory to force it to regenerate).
-The first full run also downloads the model's BF16 weights (~16.75 GB). Wait for it to come up:
+`fetch` downloads the model's BF16 weights (~16.75 GB), then generates a chat-template file from the model's
+own tokenizer and keeps it under `docker/nemotron-rerank/.generated/`, one file per model and revision
+(gitignored — this is derived from the model, not source-controlled; delete the directory and fetch again to
+regenerate it). Wait for the server to come up:
 
 ```bash
 until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8011/health | grep -q 200; do
@@ -108,7 +109,7 @@ The generated chat-template file is small and harmless to leave in place; remove
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `docker logs` shows a CUDA OOM during model load | Another engine/model container is still running and holding memory | `docker ps` / `bash docker/stop.sh`, then retry |
-| `/health` never returns 200 | Model still downloading/loading, or the chat-template generation step is still running | `docker logs -f aie-local-llm-rerank-8b` and wait |
+| `/health` never returns 200 | Model still loading | `docker logs -f aie-local-llm-rerank-8b` and wait |
 | `/classify` returns 400 about an unexpected role | `messages` isn't using `role: "query"` / `role: "document"` | Match the request shape in step 2 exactly |
 | Scores look reversed or unhelpful | Forgot `add_special_tokens: false` or `use_activation: false`, or used `/score`/`/rerank` instead of `/classify` | Use the exact request in step 2 |
 | Chat-template generation step fails with a tokenizer error | `HF_TOKEN` missing/invalid, or the model repo changed | Check `.env`, then delete `docker/nemotron-rerank/.generated/` and retry |

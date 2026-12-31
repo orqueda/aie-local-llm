@@ -112,7 +112,7 @@ def test_a_model_that_would_need_a_download_is_not_started() -> None:
     world.launcher.lacking["a"] = "its weights are not all in the cache"
     error = refused(world, "a")
     assert error.code == "model_not_available"
-    assert "not all in the cache" in error.message and "up a" in error.message
+    assert "not all in the cache" in error.message and "fetch a" in error.message
     assert world.launcher.ups == []
     world.launcher.lacking.clear()
     world.start("a")  # looked at again at once

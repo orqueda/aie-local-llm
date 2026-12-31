@@ -34,7 +34,6 @@ def _lifecycle() -> Lifecycle:
         os.environ.get("NEMOTRON_CACHE_DIR") or catalogue.cache_dir,
         reserve_gib=catalogue.memory.reserve_gib,
         echo=logger.info,
-        offline=True,
         started_by=STARTED_BY,
         socket_dir=catalogue.socket_dir,
     )

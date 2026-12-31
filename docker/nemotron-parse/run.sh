@@ -4,6 +4,8 @@
 # NEMOTRON_PARSE_* variables still override them. Arguments are passed on: options, or other
 # model names to start instead of parse.
 # Returns once the server answers. Stop it with docker/stop.sh.
+#
+# A start downloads nothing. Once first: uv run python -m app.aux_models fetch parse
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."

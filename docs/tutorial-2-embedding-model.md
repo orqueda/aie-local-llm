@@ -23,19 +23,20 @@ there (never export a token directly on the command line, where it would land in
 # edit .env and set HF_TOKEN=hf_xxx  # https://huggingface.co/docs/hub/en/security-tokens
 ```
 
-The launch script loads the repo-root `.env` itself and passes `HF_TOKEN` through to the container by
-name — no need to export it in your shell.
+The download step below loads the repo-root `.env` itself — no need to export the token in your shell.
+The model server is not given it.
 
 ## 1. Launch vLLM with this model
 
 ```bash
 cd aie-local-llm
+uv run python -m app.aux_models fetch embed-8b   # once: the image and the weights
 bash docker/nemotron-embed/run.sh
 ```
 
-The first run downloads the model to `~/.cache/huggingface` (BF16 weights are ~16.75 GB) — expect this
-step to take a while depending on your network. The script returns when the server answers, or after 10
-minutes while it is still downloading. This loop waits in either case:
+`fetch` downloads the model to `~/.cache/huggingface` (BF16 weights are ~16.75 GB) — expect this step to
+take a while depending on your network. The script returns when the server answers, or after 10 minutes
+while it is still loading. This loop waits in either case:
 
 ```bash
 until curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8010/health | grep -q 200; do
@@ -123,7 +124,7 @@ uvx --from 'huggingface_hub[cli]' hf cache rm model/nvidia/Nemotron-3.5-Embed-8B
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `docker logs` shows a CUDA OOM during model load | Another engine/model container is still running and holding memory | `docker ps` / `bash docker/stop.sh`, then retry |
-| `/health` never returns 200 | Model still downloading/loading | `docker logs -f aie-local-llm-embed-8b` and wait |
+| `/health` never returns 200 | Model still loading | `docker logs -f aie-local-llm-embed-8b` and wait |
 | `/v1/embeddings` returns 404 or a model-not-found error | `model` in the request body doesn't match the model the container was launched with, or the request went to another checkpoint's port | `uv run python -m app.aux_models status` shows each model and its port |
 | `docker logs` shows "sending unauthenticated requests to the HF Hub" | `HF_TOKEN` isn't set in `.env` | Set it in `.env` (see step 0), then `bash docker/stop.sh` and relaunch |
 | `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv` shows much more than ~17 GB | Normal after heavy use: memory grew to ~25 GB under large batches | Budget for the higher figure, or send smaller batches. Lowering `NEMOTRON_EMBED_GPU_MEMORY_UTILIZATION` does not help: this model has no KV cache for it to size |

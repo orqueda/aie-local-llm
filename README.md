@@ -50,10 +50,10 @@ client = OpenAI(base_url="http://<this-host>:9100/v1", api_key="not-needed")
 
 ## Running models
 
-Set `HF_TOKEN` first so the engine's Hugging Face downloads are authenticated (higher rate limits,
-faster downloads, required for gated models). Copy `.env.example` to `.env` and fill in `HF_TOKEN`
-there (never export a token directly on the command line, where it would land in shell history);
-the launcher and the `docker/*/run.sh` scripts load the repo-root `.env` themselves:
+Set `HF_TOKEN` first so Hugging Face downloads are authenticated (higher rate limits, faster downloads,
+required for gated models). Copy `.env.example` to `.env` and fill in `HF_TOKEN` there (never export a
+token directly on the command line, where it would land in shell history); the launcher loads the
+repo-root `.env` itself. Only downloading uses the token: model servers are not given it.
 
 ```bash
 [ -f .env ] || cp .env.example .env   # keeps an existing .env
@@ -62,6 +62,7 @@ the launcher and the `docker/*/run.sh` scripts load the repo-root `.env` themsel
 
 ```bash
 uv run python -m app.aux_models list                      # the models in config/models.yaml
+uv run python -m app.aux_models fetch qwen3.5-9b embed-8b # download what they need, once
 uv run python -m app.aux_models check qwen3.5-9b embed-8b # would these fit now?
 uv run python -m app.aux_models up qwen3.5-9b embed-8b    # start them, one after the other
 uv run python -m app.aux_models status                    # model, address, state, GPU memory
@@ -69,10 +70,33 @@ uv run python -m app.aux_models down embed-8b             # or: down all
 bash docker/stop.sh                                       # the same as down all
 ```
 
-`up` returns when each model answers. The first start of a model downloads its image and weights and
-compiles kernels, which can take several minutes; follow it with `docker logs -f aie-local-llm-<name>`.
-If it takes longer than `--timeout` (600 seconds), the container keeps starting:
-`uv run python -m app.aux_models wait <name>` resumes waiting.
+`up` returns when each model answers. A start takes a few minutes, longer the first time because kernels
+are compiled; follow it with `docker logs -f aie-local-llm-<name>`. If it takes longer than `--timeout`
+(600 seconds), the container keeps starting: `uv run python -m app.aux_models wait <name>` resumes waiting.
+
+### Downloading and upgrading
+
+`fetch NAME...` is the only step that downloads. It pulls the engine image and gets the weights at the
+revision in `config/models.yaml`, with whatever else the model needs: a draft model, an adapter's base
+model, extra files, the reranker's chat template. It starts nothing. It refuses if the model files would
+not fit on the disk (images are not counted), and `--dry-run` only says what is missing and how large.
+
+`up` downloads nothing: it refuses a model that is not all on this machine and prints the `fetch` command,
+with `--model`, `--revision` or `--image` where a variable changed them.
+Every server therefore runs with Hugging Face access turned off (`HF_HUB_OFFLINE=1`).
+
+To upgrade a model, change its `image` or `revision` in `config/models.yaml`, then:
+
+```bash
+uv run python -m app.aux_models fetch embed-8b   # beside the old version; what is running keeps running
+uv run python -m app.aux_models down embed-8b
+uv run python -m app.aux_models up embed-8b
+```
+
+Nothing is removed for you, since the Hugging Face cache is often shared. `fetch` lists cached revisions of
+a model that no entry pins, with the command to remove them; remove an old image with `docker image rm`.
+Don't use `hf cache prune` on this cache: a pinned revision has no branch pointing at it, so `prune` takes
+it for unused.
 
 ### Will it fit?
 
@@ -116,8 +140,7 @@ answers. All four can run at once if they fit.
 | `docker/llamacpp/run.sh` | Qwen3.8-27B, 8-bit GGUF (`qwen3.8-27b-gguf`) | `127.0.0.1:8002` |
 
 ```bash
-uvx --from 'huggingface_hub[cli]' hf download Qwen/Qwen3.5-9B \
-  --revision c202236235762e1c871ad0ccb60c8ee5ba337b9a   # about 19 GB, once
+uv run python -m app.aux_models fetch qwen3.5-9b   # about 19 GB, once
 bash docker/vllm/run.sh
 docker ps --format '{{.Names}} {{.Ports}}'   # no port for this one, and nothing on 0.0.0.0 anywhere
 curl --unix-socket ~/.cache/aie-local-llm-sockets/qwen3.5-9b/server.sock http://localhost/v1/models
@@ -130,11 +153,12 @@ Each script accepts the launcher's options and environment variables for its mod
 `VLLM_PORT`, `VLLM_MAX_MODEL_LEN`, `VLLM_GPU_MEMORY_UTILIZATION`, `VLLM_IMAGE` and `VLLM_EXTRA_ARGS`; the
 others are listed at the top of their scripts.
 
-llama.cpp serves a GGUF file instead of a Hugging Face model id, so download one first. A small one that is
-not in the catalogue needs its memory stated:
+llama.cpp serves a GGUF file instead of a Hugging Face model id. A small one that is not in the catalogue
+needs its memory stated to start:
 
 ```bash
-uvx --from 'huggingface_hub[cli]' hf download Qwen/Qwen2.5-3B-Instruct-GGUF qwen2.5-3b-instruct-q4_k_m.gguf
+uv run python -m app.aux_models fetch qwen3.8-27b-gguf \
+  --model Qwen/Qwen2.5-3B-Instruct-GGUF --gguf qwen2.5-3b-instruct-q4_k_m.gguf
 
 LLAMACPP_HF_REPO=Qwen/Qwen2.5-3B-Instruct-GGUF LLAMACPP_HF_FILE=qwen2.5-3b-instruct-q4_k_m.gguf \
   bash docker/llamacpp/run.sh --memory 6
@@ -156,7 +180,6 @@ the ports the engine opens for itself. In return:
 - **The gateway is the way to it**, and has to run as the same user. For a client that needs a port (the
   benchmarks), `up qwen3.5-9b --tcp` or `bash docker/vllm/run.sh --tcp` publishes `127.0.0.1:8000` as other
   models do, and the server then has a network. `--port` and `VLLM_PORT` do the same.
-- **Its weights must be downloaded first**; `up` refuses otherwise, and prints the command.
 - **The server fetches nothing**, so a request that names an image by web address fails. Send the image in
   the request, as a `data:` URL.
 - Another checkpoint that is not in the catalogue (`--model`) starts on a port.
@@ -170,15 +193,13 @@ standard error, so the output can be piped or pasted):
 uv run python -m app.aux_models up qwen3.5-9b --dry-run
 ```
 
-The command does only the start. It skips the memory check, the queue and the preparation that `up` does:
-pulling the image, generating the reranker's chat template, and downloading the parser's draft model or the
-extra files some models need. So start such a model with `up` once before running its command by hand.
+The command does only the start: it skips the memory check, the queue and the check that everything the
+model needs is here, so `fetch` it first.
 For a model on a Unix socket it also does not make the socket's directory, or remove the socket a stopped
 server left: `install -d -m 700 DIR && rm -f DIR/server.sock`, with `DIR` as in the command's `-v`.
 Before running it:
 
 ```bash
-set -a; . ./.env; set +a    # the command passes HF_TOKEN by name, from your shell
 mkdir -p ~/.cache/huggingface ~/.cache/aie-local-llm   # or Docker creates them as root
 ```
 

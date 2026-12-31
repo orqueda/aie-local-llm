@@ -10,8 +10,13 @@ model needs, and the launcher checks that against what is free before every star
 
 ## 0. Prerequisites
 
-Complete Tutorials 1-4 first (or at least skim them) — this tutorial assumes the four model repos are
-already cached and doesn't re-explain each service's request shape.
+Complete Tutorials 1-4 first (or at least skim them) — this tutorial doesn't re-explain each service's
+request shape. It needs the four models on this machine; if you skipped a tutorial, this downloads what is
+missing:
+
+```bash
+uv run python -m app.aux_models fetch parse embed-8b rerank-8b qwen3.5-9b
+```
 
 ```bash
 nvidia-smi          # confirm the GPU is visible

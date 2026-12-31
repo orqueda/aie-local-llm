@@ -2,10 +2,12 @@
 
 Every container started here carries labels, ``aie-local-llm.name`` among them, with the memory it
 was planned with. A server either publishes its port on 127.0.0.1 only, or has no network at all and
-listens on a Unix socket in a directory of its own. ``HF_TOKEN`` is passed by name, and only to
-containers that have a network.
+listens on a Unix socket in a directory of its own.
 
-Before a start the launcher checks that the model fits, and only one model loads at a time.
+``fetch`` pulls and downloads what a model needs, and is the only step that does. A start takes what
+is on this machine: no image is pulled, the server runs with access to Hugging Face turned off and
+is not given ``HF_TOKEN``. Before a start the launcher checks that the model fits, and only one
+model loads at a time.
 """
 
 from __future__ import annotations
@@ -16,11 +18,13 @@ import hashlib
 import json
 import math
 import os
+import shlex
+import shutil
 import socket
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -28,9 +32,11 @@ from typing import Protocol
 import httpx
 
 from app.aux_models.config import Server, flag_args
+from app.aux_models.hub import Hub, HubError, HuggingFaceHub, Repo
 from app.aux_models.memory import Account, HostMemory, Need, Row, container_usage, read_memory
 from app.aux_models.queue import Queue, Ticket
 from app.core import unix_sockets
+from app.core.catalogue import CacheFile
 from app.core.config import REPO_ROOT
 from bench.aux_identity import gpu_memory_mib
 from bench.serve_bench import wait_ready
@@ -66,10 +72,6 @@ tok = AutoTokenizer.from_pretrained(sys.argv[1], revision=sys.argv[2] or None)
 with open(sys.argv[3], "w") as f:
     f.write(tok.chat_template)
 """
-_DOWNLOAD_SCRIPT = (
-    "import sys; from huggingface_hub import snapshot_download as get; "
-    "get(sys.argv[1], revision=sys.argv[2] or None, ignore_patterns=sys.argv[3:] or None)"
-)
 
 
 class LauncherError(RuntimeError):
@@ -88,6 +90,17 @@ def fetch(url: str) -> bytes:
     response = httpx.get(url, timeout=120, follow_redirects=True)
     response.raise_for_status()
     return response.content
+
+
+def free_bytes(path: Path) -> int:
+    return shutil.disk_usage(path).free
+
+
+def _size(bytes_: int) -> str:
+    for unit, scale in (("GB", 1e9), ("MB", 1e6), ("kB", 1e3)):
+        if bytes_ >= scale:
+            return f"{bytes_ / scale:.1f} {unit}"
+    return f"{bytes_} bytes"
 
 
 def port_in_use(port: int) -> bool:
@@ -221,13 +234,11 @@ class Launcher:
         sleep: Callable[[float], None] = time.sleep,
         follow: Callable[[str], Log] = follow_log,
         clock: Callable[[], float] = time.monotonic,
-        offline: bool = False,
         started_by: str | None = None,
         socket_dir: str = "~/.cache/aie-local-llm-sockets",
+        hub: Hub | None = None,
+        disk_free: Callable[[Path], int] = free_bytes,
     ) -> None:
-        """With ``offline``, nothing is pulled or downloaded: a model whose image or files are
-        not on this machine is not started, and its server runs without access to Hugging Face.
-        """
         self.home = home or Path.home()
         self.cache_dir = self._expand(cache_dir) if cache_dir else None
         self.hf_cache = self.home / ".cache/huggingface"
@@ -246,8 +257,9 @@ class Launcher:
         self._sleep = sleep
         self._follow = follow
         self._clock = clock
-        self.offline = offline
         self.started_by = started_by
+        self.hub = hub or HuggingFaceHub(self.hf_cache / "hub")
+        self._disk_free = disk_free
 
     def _expand(self, path: str) -> Path:
         return self.home / path[2:] if path.startswith("~/") else Path(path).resolve()
@@ -263,11 +275,8 @@ class Launcher:
     # Building the command
     # ------------------------------------------------------------------------------------------
 
-    def _as_user(self, *, token: bool = True) -> list[str]:
-        """Options for a container that writes to the host's caches as the calling user.
-
-        Without ``token``, for a container that could not use it.
-        """
+    def _as_user(self) -> list[str]:
+        """Options for a container that writes to the host's caches as the calling user."""
         return [
             "--user",
             f"{os.getuid()}:{os.getgid()}",
@@ -277,21 +286,25 @@ class Launcher:
             "HF_HOME=/hf-cache",
             "-v",
             f"{self.hf_cache}:/hf-cache",
-            *(["-e", "HF_TOKEN"] if token else []),
         ]
 
     def template_name(self, server: Server) -> str:
         model = server.model.replace("/", "--")
         return f"reranker_chat_template.{model}.{server.revision or 'main'}.jinja"
 
+    def _repo_dir(self, model: str) -> Path:
+        return self.hf_cache / "hub" / f"models--{model.replace('/', '--')}"
+
+    def _snapshot(self, model: str, revision: str) -> Path:
+        return self._repo_dir(model) / "snapshots" / revision
+
     def _draft_dir(self, server: Server, revision: str) -> Path:
-        repo = f"models--{server.model.replace('/', '--')}"
-        return self.hf_cache / "hub" / repo / "snapshots" / revision / "dflash2"
+        return self._snapshot(server.model, revision) / "dflash2"
 
     def _cached_revision(self, server: Server) -> str | None:
         if server.revision:
             return server.revision
-        ref = self.hf_cache / "hub" / f"models--{server.model.replace('/', '--')}" / "refs/main"
+        ref = self._repo_dir(server.model) / "refs/main"
         return ref.read_text().strip() if ref.is_file() else None
 
     def sized(self, server: Server) -> Server:
@@ -328,14 +341,16 @@ class Launcher:
             labels[STARTED_LABEL] = self.started_by
         return [arg for key, value in labels.items() for arg in ("--label", f"{key}={value}")]
 
+    def _fetch_command(self, server: Server) -> str:
+        args = server.fetch_args or (server.name,)
+        return shlex.join(["uv", "run", "python", "-m", "app.aux_models", "fetch", *args])
+
     def _gguf_path(self, server: Server) -> Path:
-        repo = self.hf_cache / "hub" / f"models--{server.model.replace('/', '--')}"
-        found = sorted(repo.glob(f"snapshots/*/{server.gguf}"))
+        found = sorted(self._repo_dir(server.model).glob(f"snapshots/*/{server.gguf}"))
         if not found:
             raise LauncherError(
-                f"{server.gguf} from {server.model} is not in the Hugging Face cache; download it "
-                "first:\n  uvx --from 'huggingface_hub[cli]' hf download "
-                f"{server.model} {server.gguf}"
+                f"{server.gguf} from {server.model} is not in the Hugging Face cache; fetch it "
+                f"first:\n  {self._fetch_command(server)}"
             )
         return found[0]
 
@@ -349,7 +364,7 @@ class Launcher:
         """The ``docker run`` arguments for this server."""
         server = self.sized(server)
         head = ["run", "-d", "--rm", "--name", server.container, *self._labels(server)]
-        head += ["--gpus", "all", *(["--pull", "never"] if self.offline else [])]
+        head += ["--gpus", "all", "--pull", "never"]
         if server.unix_socket:
             publish = ["--network", "none"]
         else:
@@ -366,7 +381,6 @@ class Launcher:
         if server.unix_socket:
             mounts += ["-v", f"{self.socket_path(server).parent}:{_SOCKET_INSIDE}"]
             listen = ["--uds", f"{_SOCKET_INSIDE}/{_SOCKET_NAME}"]
-        offline = server.skip_files or server.unix_socket or self.offline
         options = [
             *head,
             "--ipc=host",
@@ -374,8 +388,9 @@ class Launcher:
             "-e",
             f"USER={getpass.getuser()}",
             *[arg for key, value in server.env.items() for arg in ("-e", f"{key}={value}")],
-            *(["-e", "HF_HUB_OFFLINE=1"] if offline else []),
-            *self._as_user(token=not server.unix_socket),
+            "-e",
+            "HF_HUB_OFFLINE=1",
+            *self._as_user(),
             *mounts,
         ]
         if server.entrypoint:
@@ -450,24 +465,27 @@ class Launcher:
     # Preparing what the server needs
     # ------------------------------------------------------------------------------------------
 
-    def _pull_if_missing(self, image: str) -> None:
-        if self._run(["docker", "image", "inspect", image], show=False).returncode != 0:
-            self.echo(f"Pulling {image}...")
-            self._docker("pull", image, show=True)
+    def _image_present(self, image: str) -> bool:
+        return self._run(["docker", "image", "inspect", image], show=False).returncode == 0
 
-    def _prepare_template(self, server: Server) -> None:
-        """Write the model's chat template. Without a revision the repository can move: redo it."""
+    def _template_made(self, server: Server) -> bool:
+        target = self.template_dir / self.template_name(server)
+        return target.is_file() and target.stat().st_size > 0
+
+    def _make_template(self, server: Server) -> None:
+        """Write the model's chat template from its tokenizer, which is in the cache."""
         name = self.template_name(server)
-        target = self.template_dir / name
-        if server.revision and target.is_file() and target.stat().st_size:
-            return
         self.template_dir.mkdir(parents=True, exist_ok=True)
         self.echo(f"Generating the chat template for {server.model}...")
-        offline = ["--pull", "never", "--network", "none", "-e", "HF_HUB_OFFLINE=1"]
         self._docker(
             "run",
             "--rm",
-            *(offline if self.offline else []),
+            "--pull",
+            "never",
+            "--network",
+            "none",
+            "-e",
+            "HF_HUB_OFFLINE=1",
             *self._as_user(),
             "-v",
             f"{self.template_dir}:/out",
@@ -488,80 +506,21 @@ class Launcher:
             revision and (self._draft_dir(server, revision) / "model.safetensors").is_file()
         )
 
-    def _prepare_draft(self, server: Server) -> None:
-        """vLLM loads the draft model from a local folder, so it must be cached first."""
-        if self._draft_cached(server):
-            return
-        self.echo(f"Downloading {server.model}, including its draft model...")
-        self._docker(
-            "run",
-            "--rm",
-            *self._as_user(),
-            "--entrypoint",
-            "python3",
-            server.image,
-            "-c",
-            _DOWNLOAD_SCRIPT,
-            server.model,
-            server.revision or "",
-            show=True,
+    def _file_present(self, wanted: CacheFile) -> bool:
+        target = self.cache_dir / wanted.path if self.cache_dir else None
+        return bool(
+            target
+            and target.is_file()
+            and hashlib.sha256(target.read_bytes()).hexdigest() == wanted.sha256
         )
-        if not self._draft_cached(server):
-            raise LauncherError(
-                f"{server.model} has no draft model; set NEMOTRON_PARSE_DRAFT_TOKENS=0"
-            )
 
-    def _model_cached(self, server: Server) -> bool:
-        """Whether every weight file and the tokenizer of this revision are in the cache."""
-        revision = self._cached_revision(server)
-        if not revision:
-            return False
-        repo = f"models--{server.model.replace('/', '--')}"
-        snapshot = self.hf_cache / "hub" / repo / "snapshots" / revision
-        index = snapshot / "model.safetensors.index.json"
-        weights = (
-            set(json.loads(index.read_text())["weight_map"].values())
-            if index.is_file()
-            else {"model.safetensors"}
-        )
-        needed = weights | {"config.json", "tokenizer.json", "tokenizer_config.json"}
-        return all((snapshot / name).is_file() for name in needed)
-
-    def _prepare_model(self, server: Server) -> None:
-        """A server started offline needs the model in the cache first."""
-        if not server.skip_files or self._model_cached(server):
-            return
-        skipped = ", ".join(server.skip_files)
-        self.echo(f"Downloading {server.model}, without {skipped}...")
-        self._docker(
-            "run",
-            "--rm",
-            *self._as_user(),
-            "--entrypoint",
-            "python3",
-            server.image,
-            "-c",
-            _DOWNLOAD_SCRIPT,
-            server.model,
-            server.revision or "",
-            *server.skip_files,
-            show=True,
-        )
-        if not self._model_cached(server):
-            raise LauncherError(
-                f"{server.model} is still incomplete in the cache after downloading"
-            )
-
-    def _prepare_files(self, server: Server) -> None:
+    def _fetch_files(self, server: Server) -> None:
         for wanted in server.files:
             if not self.cache_dir:
                 raise LauncherError(f"{server.name} needs a cache_dir for {wanted.path}")
-            target = self.cache_dir / wanted.path
-            if (
-                target.is_file()
-                and hashlib.sha256(target.read_bytes()).hexdigest() == wanted.sha256
-            ):
+            if self._file_present(wanted):
                 continue
+            target = self.cache_dir / wanted.path
             self.echo(f"Downloading {wanted.url}...")
             try:
                 data = self._fetch(wanted.url)
@@ -597,12 +556,13 @@ class Launcher:
 
     def _weights_cached(self, server: Server) -> bool:
         revision = self._cached_revision(server)
-        repo = self.hf_cache / "hub" / f"models--{server.model.replace('/', '--')}"
-        return bool(revision) and self._complete(repo / "snapshots" / str(revision))
+        if not revision or not self._complete(self._snapshot(server.model, revision)):
+            return False
+        return server.base is None or self._complete(self._snapshot(*server.base))
 
     def missing(self, server: Server) -> str | None:
-        """What a start would have to pull or download first; ``None`` if nothing."""
-        if self._run(["docker", "image", "inspect", server.image], show=False).returncode != 0:
+        """What a start lacks on this machine; ``None`` if nothing."""
+        if not self._image_present(server.image):
             return "its image is not on this machine"
         if server.runtime == "llamacpp":
             try:
@@ -614,39 +574,148 @@ class Launcher:
             return "its weights are not all in the cache"
         if server.draft_tokens and not self._draft_cached(server):
             return "its draft model is not in the cache"
-        for wanted in server.files:
-            target = self.cache_dir / wanted.path if self.cache_dir else None
-            if not target or not target.is_file():
-                return "a file it needs is not in the cache"
+        if not all(self._file_present(wanted) for wanted in server.files):
+            return "a file it needs is not in the cache"
+        if server.chat_template and not self._template_made(server):
+            return "its chat template has not been generated"
         return None
 
-    def _prepare(self, server: Server) -> None:
-        """Pull and download what the start needs; none of it loads a model."""
+    def _refuse_if_missing(self, servers: Sequence[Server]) -> None:
+        lacking = [(s, reason) for s in servers if (reason := self.missing(s))]
+        if lacking:
+            raise LauncherError(
+                "not started; a start downloads nothing.\n"
+                + "\n".join(f"  {s.name}: {reason}" for s, reason in lacking)
+                + "\nFetch what is missing:\n"
+                + "\n".join(f"  {self._fetch_command(s)}" for s, _ in lacking)
+            )
+
+    # ------------------------------------------------------------------------------------------
+    # Fetching what a start needs
+    # ------------------------------------------------------------------------------------------
+
+    def _repos(self, server: Server) -> list[Repo]:
+        if server.gguf:
+            return [Repo(server.model, server.revision, only=(server.gguf,))]
+        repos = [Repo(server.model, server.revision, skip=server.skip_files)]
+        if server.base:
+            repos.append(Repo(*server.base))
+        return repos
+
+    def _adapter_base(self, server: Server) -> Repo | None:
+        """The model an adapter was trained on, where no entry pins it."""
+        revision = self._cached_revision(server)
+        if server.base or server.gguf or not revision:
+            return None
+        config = self._snapshot(server.model, revision) / "adapter_config.json"
+        if not config.is_file():
+            return None
+        settings = json.loads(config.read_text())
+        name = settings.get("base_model_name_or_path")
+        return Repo(str(name), settings.get("revision")) if name else None
+
+    def _plan(self, server: Server, sizes: dict[Repo, int]) -> list[str]:
+        """What ``fetch`` would do for this server, filling in the size of each download."""
+
+        def row(kind: str, what: str, state: str) -> str:
+            return f"  {kind:8}  {what}  {state}"
+
+        lines = [f"{server.name}: {server.description}"]
+        image = server.image.split("@")[0]
+        lines.append(
+            row("image", image, "present" if self._image_present(server.image) else "to pull")
+        )
+        for repo in self._repos(server):
+            if repo not in sizes:
+                sizes[repo] = self.hub.to_download(repo)
+            what = repo.name + (f" @ {repo.revision[:8]}" if repo.revision else "")
+            state = f"{_size(sizes[repo])} to download" if sizes[repo] else "present"
+            lines.append(row("weights", what, state))
+        for wanted in server.files:
+            state = "present" if self._file_present(wanted) else "to download"
+            lines.append(row("file", wanted.path, state))
+        if server.chat_template:
+            made = server.revision and self._template_made(server)
+            lines.append(row("template", "chat", "present" if made else "to generate"))
+        return lines
+
+    def _fetch_server(self, server: Server) -> None:
+        if not self._image_present(server.image):
+            self.echo(f"Pulling {server.image}...")
+            self._docker("pull", server.image, show=True)
+        for repo in self._repos(server):
+            self.hub.download(repo)
+        if base := self._adapter_base(server):
+            self.hub.download(base)
+        if server.draft_tokens and not self._draft_cached(server):
+            raise LauncherError(
+                f"{server.model} has no draft model; set NEMOTRON_PARSE_DRAFT_TOKENS=0"
+            )
+        self._fetch_files(server)
+        # Without a revision the repository can move, so the template is made again.
+        if server.chat_template and not (server.revision and self._template_made(server)):
+            self._make_template(server)
+        if reason := self.missing(server):
+            raise LauncherError(f"{server.name}: {reason}, even after fetching it")
+
+    def _unpinned(
+        self, servers: Sequence[Server], pinned: Mapping[str, set[str | None]]
+    ) -> list[str]:
+        """Cached revisions of these servers' models that no entry asks for."""
+        lines = []
+        asked = [r for s in servers for r in self._repos(s)]
+        for repo in sorted({r.name for r in asked}):
+            listed = pinned.get(repo)
+            if not listed:  # not a listed model
+                continue
+            wanted = listed | {r.revision for r in asked if r.name == repo}
+            if None in wanted:  # something follows the default branch
+                continue
+            found = self._repo_dir(repo).glob("snapshots/*")
+            old = sorted(path.name for path in found if path.name not in wanted)
+            if old:
+                lines.append(
+                    f"{repo} also has revisions that no entry pins. To remove them:\n  "
+                    + shlex.join(["uv", "run", "hf", "cache", "rm", *old])
+                )
+        return lines
+
+    def fetch(
+        self,
+        servers: Sequence[Server],
+        *,
+        pinned: Mapping[str, set[str | None]] | None = None,
+        dry_run: bool = False,
+    ) -> None:
+        """Pull and download what these servers need to start. Nothing is started or removed.
+
+        ``pinned`` gives each repository's revisions in the catalogue, to report the others.
+        With ``dry_run``, only say what would be fetched.
+        """
         self.hf_cache.mkdir(parents=True, exist_ok=True)
         if self.cache_dir:
             self.cache_dir.mkdir(parents=True, exist_ok=True)  # or Docker creates it as root
-        if self.offline:
-            if reason := self.missing(server):
-                raise LauncherError(f"{server.name}: {reason}")
-            if server.chat_template:
-                self._prepare_template(server)
-            return
-        if server.runtime == "llamacpp":
-            self._gguf_path(server)
-        self._pull_if_missing(server.image)
-        if server.chat_template:
-            self._prepare_template(server)
-        if server.draft_tokens:
-            self._prepare_draft(server)
-        self._prepare_files(server)
-        self._prepare_model(server)
-        if server.unix_socket and not self._weights_cached(server):
-            revision = f" --revision {server.revision}" if server.revision else ""
-            raise LauncherError(
-                f"{server.name}: its weights are not all in the cache, and it runs without a "
-                "network. Download them first:\n  uvx --from 'huggingface_hub[cli]' hf download "
-                f"{server.model}{revision}"
+        try:
+            sizes: dict[Repo, int] = {}
+            for server in servers:
+                for line in self._plan(server, sizes):
+                    self.echo(line)
+            total, free = sum(sizes.values()), self._disk_free(self.hf_cache)
+            self.echo(
+                f"Model files to download: {_size(total)}; free on disk: {_size(free)}. "
+                "Images are not counted."
             )
+            if dry_run:
+                return
+            if total > free:
+                raise LauncherError(f"not enough disk space for {_size(total)} of model files")
+            for server in servers:
+                self._fetch_server(server)
+                self.echo(f"{server.name} is ready to start")
+        except HubError as exc:
+            raise LauncherError(str(exc)) from exc
+        for line in self._unpinned(servers, pinned or {}):
+            self.echo(line)
 
     # ------------------------------------------------------------------------------------------
     # What is running, and what fits
@@ -759,6 +828,7 @@ class Launcher:
             raise LauncherError("each model once, and on its own port")
         for server in servers:
             self._refuse_if_taken(server)
+        self._refuse_if_missing(servers)
         servers = [self.sized(s) for s in servers]
         for warning in [w for s in servers for w in s.warnings]:
             self.echo(warning)
@@ -773,7 +843,8 @@ class Launcher:
         try:
             for server, ticket in zip(servers, tickets, strict=True):
                 self.echo(f"{server.name}: {server.description}")
-                self._prepare(server)
+                if self.cache_dir:
+                    self.cache_dir.mkdir(parents=True, exist_ok=True)  # or Docker makes it as root
                 self._wait_turn(ticket, queue_timeout_s)
                 if not force:
                     self._refuse_unless_fits(self.account(before=ticket.number), [server])
@@ -870,8 +941,8 @@ class Launcher:
                     raise LauncherError(f"{name} exited before it was ready:\n{_why(log.read())}")
                 if time.time() - started > timeout_s:
                     raise LauncherError(
-                        f"{name} is not ready after {timeout_s:.0f} s and is still starting "
-                        f"(a first download can take longer). See: docker logs -f {name}"
+                        f"{name} is not ready after {timeout_s:.0f} s and is still starting. "
+                        f"See: docker logs -f {name}"
                     )
         finally:
             log.close()

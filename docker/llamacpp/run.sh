@@ -1,8 +1,8 @@
 #!/bin/bash
 # Start llama.cpp's server for a GGUF model, on 127.0.0.1:8002. A wrapper around the launcher, which
 # checks that the model fits in memory and returns once it answers. Models are in config/models.yaml.
-# The GGUF file is read from the shared Hugging Face cache; download it first, e.g.:
-#   uvx --from 'huggingface_hub[cli]' hf download ggml-org/Qwen3.8-27B-GGUF Qwen3.8-27B-Q8_0.gguf
+# The GGUF file is read from the shared Hugging Face cache; a start downloads nothing. Once first:
+#   uv run python -m app.aux_models fetch qwen3.8-27b-gguf
 #
 # LLAMACPP_HF_REPO and LLAMACPP_HF_FILE pick another file (one that is not in config/models.yaml also needs
 # --memory GIB). LLAMACPP_PORT, LLAMACPP_CTX_SIZE, LLAMACPP_PARALLEL, LLAMACPP_MODEL_ALIAS,

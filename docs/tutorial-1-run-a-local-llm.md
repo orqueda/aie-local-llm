@@ -14,19 +14,18 @@ nvidia-smi          # confirm the GPU is visible
 docker --version    # confirm Docker + the NVIDIA Container Toolkit are set up
 ```
 
-Set an HF token so the download is authenticated — without one you'll see
-`Warning: You are sending unauthenticated requests to the HF Hub` in the container logs, and get lower
-rate limits and slower downloads (a token is also required if `Qwen/Qwen3.5-9B` is ever gated).
-Copy `.env.example` to `.env` and fill in `HF_TOKEN` there (never export a token directly on the
-command line, where it would land in shell history):
+Set an HF token so the download is authenticated — without one you get lower rate limits and slower
+downloads (a token is also required if `Qwen/Qwen3.5-9B` is ever gated). Copy `.env.example` to `.env` and
+fill in `HF_TOKEN` there (never export a token directly on the command line, where it would land in shell
+history):
 
 ```bash
 [ -f .env ] || cp .env.example .env   # keeps an existing .env
 # edit .env and set HF_TOKEN=hf_xxx  # https://huggingface.co/docs/hub/en/security-tokens
 ```
 
-`docker/vllm/run.sh` loads the repo-root `.env` itself and passes `HF_TOKEN` through to the
-container automatically — no need to export it in your shell.
+The download step below loads the repo-root `.env` itself — no need to export the token in your shell.
+The model server is not given it.
 
 ## 1. Launch vLLM with this model
 
@@ -37,13 +36,13 @@ Its entry therefore sets `--reasoning-parser qwen3`, which keeps the thinking ap
 direct answers (the model's own documented switch, see
 [Qwen's vLLM deployment guide](https://qwen.readthedocs.io/en/latest/deployment/vllm.html)).
 
-The server runs without a network ([why](../README.md#servers-without-a-network)), so download the model
-first, once:
+Download what the model needs, once (the engine image and about 19 GB of weights, into
+`~/.cache/huggingface`), then start it. A start downloads nothing, and this server has no network at all
+([why](../README.md#servers-without-a-network)):
 
 ```bash
 cd aie-local-llm
-uvx --from 'huggingface_hub[cli]' hf download Qwen/Qwen3.5-9B \
-  --revision c202236235762e1c871ad0ccb60c8ee5ba337b9a
+uv run python -m app.aux_models fetch qwen3.5-9b
 bash docker/vllm/run.sh
 ```
 
@@ -57,9 +56,9 @@ Each request then takes longer and needs a larger `max_tokens`. vLLM logs a "dup
 your value. The reasoning comes back in the response's `reasoning` field, so `content` holds only the final
 answer. The gateway returns both as the server sends them.
 
-Before starting, the script checks that the model fits in free memory and is downloaded, and refuses if not.
-The download goes to `~/.cache/huggingface` (about 19 GB). The script returns when the server answers. If
-that takes longer than 10 minutes, the server keeps starting; this waits for it:
+Before starting, the script checks that the model fits in free memory and has been fetched, and refuses if
+not. The script returns when the server answers. If that takes longer than 10 minutes, the server keeps
+starting; this waits for it:
 
 ```bash
 uv run python -m app.aux_models wait qwen3.5-9b
@@ -160,11 +159,11 @@ find . -path ./.venv -prune -o \
 | The script says `not started` ... `does not fit` | Other models or programs hold the memory | `uv run python -m app.aux_models check qwen3.5-9b` shows the figures; stop something, or pass `--memory GIB` |
 | `docker logs` shows a CUDA OOM during model load | Something else took memory after the check, or `--force` was used | `uv run python -m app.aux_models status` / `bash docker/stop.sh`, then retry |
 | vLLM fails to recognize the model's architecture | Pinned vLLM image predates this model | Pull a newer `vllm/vllm-openai` tag and update the image in `config/models.yaml` |
-| `/health` of the server never returns 200 | Model still downloading/loading | `docker logs -f aie-local-llm-qwen3.5-9b` and wait; this model takes about 3 to 4 minutes to load once downloaded |
+| `/health` of the server never returns 200 | Model still loading | `docker logs -f aie-local-llm-qwen3.5-9b` and wait; this model takes about 3 to 4 minutes to load |
 | Gateway returns 503, `The model is not running...` | The container is not up, or still loading | Start it with the command in the message; `uv run python -m app.aux_models status` shows its state |
 | Gateway returns 502 | The model server failed the request | `docker logs aie-local-llm-qwen3.5-9b` |
 | Gateway returns 404, `There is no model '...'` | The request's `"model"` is not an alias, a name or a model id in `config/models.yaml` | Send `chat-main`, `qwen3.5-9b` or `Qwen/Qwen3.5-9B`; `curl http://127.0.0.1:9100/v1/models` lists the names |
-| `docker logs` shows "sending unauthenticated requests to the HF Hub" | `HF_TOKEN` isn't set in `.env` | Set it in `.env` (see step 0), then `bash docker/stop.sh` and relaunch |
+| `fetch` warns that `HF_TOKEN` is not set | `HF_TOKEN` isn't set in `.env` | Set it in `.env` (see step 0); the download works without it, more slowly |
 | Answer is slow or cut off before it starts | Thinking is on (`VLLM_EXTRA_ARGS`, or another reasoning model) | Relaunch without the override (step 1), or raise `max_tokens` |
 | Answer is truncated or ends with garbled text (e.g. a stray `cw` near `</think>`) | A Qwen3 model that is not in `config/models.yaml` was launched without `--reasoning-parser qwen3`, so vLLM can't split thinking from the answer | Relaunch with `VLLM_EXTRA_ARGS` including `--reasoning-parser qwen3` |
 | `"finish_reason": "length"` and the answer stops mid-sentence, but there's no `<think>` tag anywhere | Thinking is correctly disabled, but Qwen3.5-9B still explains its reasoning in the final answer and ran out of `max_tokens` | Not a thinking leak — either raise `max_tokens` (~200 for simple arithmetic) or ask for a direct answer in the prompt, as in step 3 |

@@ -1,5 +1,6 @@
 """Command line for the model containers.
 
+uv run python -m app.aux_models fetch NAME... [--dry-run]
 uv run python -m app.aux_models up NAME... [--force]
 uv run python -m app.aux_models check [NAME...] | list | status | wait | down
 
@@ -28,6 +29,14 @@ def build_parser() -> argparse.ArgumentParser:
         description="Start and stop models. Any mix may run, as long as it fits in memory.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    fetch = sub.add_parser("fetch", help="download what models need; starts nothing")
+    fetch.add_argument("names", nargs="+", metavar="NAME", help="see list")
+    fetch.add_argument("--model", help="another checkpoint with this entry's kind of server")
+    fetch.add_argument("--revision", help="another revision than the entry's")
+    fetch.add_argument("--gguf", help="another file, for a llama.cpp entry")
+    fetch.add_argument("--image", help="another engine image than the entry's")
+    fetch.add_argument("--dry-run", action="store_true", help="only say what would be fetched")
 
     up = sub.add_parser("up", help="start models one after another, if they fit")
     up.add_argument("names", nargs="*", metavar="NAME", help="see list")
@@ -72,7 +81,12 @@ def _servers(catalogue: Catalogue, args: argparse.Namespace) -> list[Server]:
     if not names:
         raise ValueError("name a model; see list")
     options = Options(
-        args.port, args.memory, args.max_model_len, args.model, args.text_only, args.tcp
+        port=args.port,
+        memory_gib=args.memory,
+        max_model_len=args.max_model_len,
+        model=args.model,
+        text_only=args.text_only,
+        tcp=args.tcp,
     )
     single = (args.port, args.memory, args.max_model_len, args.model)
     if len(names) > 1 and any(v is not None for v in single):
@@ -94,6 +108,31 @@ def _servers(catalogue: Catalogue, args: argparse.Namespace) -> list[Server]:
     return servers
 
 
+def _to_fetch(catalogue: Catalogue, args: argparse.Namespace) -> list[Server]:
+    other = args.model or args.revision or args.gguf or args.image
+    if len(args.names) > 1 and other:
+        raise ValueError("--model, --revision, --gguf and --image take a single model")
+    options = Options(
+        model=args.model,
+        revision=args.revision,
+        gguf=args.gguf,
+        image=args.image,
+        # An unlisted model needs a memory figure to start, not to be downloaded.
+        memory_gib=1.0 if args.model or args.gguf else None,
+    )
+    return [resolve(catalogue, n, options=options, env=os.environ) for n in args.names]
+
+
+def _pinned(catalogue: Catalogue) -> dict[str, set[str | None]]:
+    """Each repository's revisions in the catalogue."""
+    pinned: dict[str, set[str | None]] = {}
+    for entry in catalogue.models.values():
+        pinned.setdefault(entry.model, set()).add(entry.revision)
+        if base := entry.base_model:
+            pinned.setdefault(base.model, set()).add(base.revision)
+    return pinned
+
+
 def _named(names: Sequence[str]) -> list[str] | None:
     """``None`` for all. A name need not be in the file: an unlisted model can be running."""
     return None if "all" in names else list(names)
@@ -110,6 +149,14 @@ def run(args: argparse.Namespace, catalogue: Catalogue, launcher: Launcher) -> N
     elif args.command == "check":
         servers = [resolve(catalogue, n, env=os.environ) for n in args.names]
         print("\n".join(launcher.check(servers)))
+    elif args.command == "fetch":
+        if not os.environ.get("HF_TOKEN"):
+            print(
+                "Warning: HF_TOKEN is not set; Hugging Face downloads are unauthenticated "
+                "and slower.",
+                file=sys.stderr,
+            )
+        launcher.fetch(_to_fetch(catalogue, args), pinned=_pinned(catalogue), dry_run=args.dry_run)
     elif args.command == "up":
         servers = _servers(catalogue, args)
         if args.dry_run:
@@ -167,9 +214,4 @@ def main(argv: list[str] | None = None, launcher: Launcher | None = None) -> int
 if __name__ == "__main__":
     # Variables already in the environment win over .env.
     load_dotenv(REPO_ROOT / ".env")
-    if not os.environ.get("HF_TOKEN"):
-        print(
-            "Warning: HF_TOKEN is not set; Hugging Face downloads are unauthenticated and slower.",
-            file=sys.stderr,
-        )
     raise SystemExit(main())

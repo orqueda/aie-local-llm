@@ -233,8 +233,8 @@ class Lifecycle:
         server, missing = await _off_loop(plan)
         if missing:
             raise CannotStart(
-                f"'{name}' is not started on request: {missing}. Start it once by hand: "
-                f"uv run python -m app.aux_models up {name}",
+                f"'{name}' is not started on request: {missing}. Fetch it first: "
+                f"uv run python -m app.aux_models fetch {name}",
                 code="model_not_available",
             )
         if name in await _off_loop(launcher.queued):

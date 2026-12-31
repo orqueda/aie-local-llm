@@ -23,16 +23,18 @@ gpt-oss. For one request at a time it was no faster. Figures: [Benchmarking](ben
 
 ## Before the first start
 
-The first `up gpt-oss-120b` downloads the gpt-oss weights, 65 GB, into the Hugging Face cache. The repository holds two
-other copies of them (`original/`, `metal/`), which the launcher skips, and it then starts the server with
-`HF_HUB_OFFLINE=1`. Started any other way, vLLM downloads `original/` as well: another 65 GB.
+Download each model once; `up` downloads nothing:
 
-The model's chat format also needs a vocabulary file, `o200k_base.tiktoken`. The launcher downloads it once
-into `~/.cache/aie-local-llm` and checks it against its recorded checksum.
+```bash
+uv run python -m app.aux_models fetch gpt-oss-120b   # 65 GB of weights
+uv run python -m app.aux_models fetch gemma-4-26b    # about 19 GB
+uv run python -m app.aux_models fetch qwen3.8-27b    # about 22 GB, for both context lengths
+```
 
-The Gemma weights (about 19 GB) are downloaded by vLLM itself on the first start. If that takes longer than
-the launcher's 600 s wait, the server keeps starting; `--timeout` waits longer.
-The Qwen3.8 weights (about 22 GB) are downloaded the same way.
+The gpt-oss repository holds two other copies of its weights (`original/`, `metal/`), which `fetch` leaves
+out. Downloading it any other way takes `original/` as well: another 65 GB. The model's chat format also needs
+a vocabulary file, `o200k_base.tiktoken`, which `fetch` puts into `~/.cache/aie-local-llm` and checks against
+its recorded checksum.
 
 ## Start and stop
 

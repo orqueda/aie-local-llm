@@ -42,6 +42,13 @@ class CacheFile(_Strict):
         return path
 
 
+class PinnedModel(_Strict):
+    """Another repository a server loads, at one revision."""
+
+    model: str
+    revision: str = Field(pattern="^[0-9a-f]{40}$")
+
+
 class MemoryNeed(_Strict):
     gpu_gib: float = Field(gt=0)
     host_gib: float = Field(ge=0)
@@ -122,6 +129,8 @@ class ModelEntry(_Strict):
     base_url: str | None = None
     """Set only for a server run elsewhere, which the launcher never starts."""
     revision: str | None = None
+    base_model: PinnedModel | None = None
+    """For an adapter: the model it was trained on."""
     port: int | None = Field(default=None, gt=0, lt=65536)
     image: str | None = None
     max_model_len: int | None = Field(default=None, gt=0)
@@ -132,14 +141,13 @@ class ModelEntry(_Strict):
     """Arguments between the image and the model."""
     gguf: str | None = None
     unix_socket: bool = False
-    """The server listens on a Unix socket and has no network, so it can download nothing."""
+    """The server listens on a Unix socket and has no network."""
     flags: dict[str, FlagValue] = Field(default_factory=dict)
     text_only_flags: dict[str, FlagValue] | None = None
     env: dict[str, str] = Field(default_factory=dict)
     files: list[CacheFile] = Field(default_factory=list)
     skip_files: list[str] = Field(default_factory=list)
-    """Repository paths not to download. The launcher then fetches the rest itself and starts the
-    server offline, so the server cannot fetch them either."""
+    """Repository paths not to download."""
     chat_template: bool = False
     draft_tokens: int = Field(default=0, ge=0, le=32)
     max_num_seqs: int | None = Field(default=None, gt=0)

@@ -4,6 +4,8 @@
 #
 # SGLANG_MODEL, SGLANG_PORT, SGLANG_CONTEXT_LENGTH, SGLANG_MEM_FRACTION_STATIC, SGLANG_ATTENTION_BACKEND,
 # SGLANG_IMAGE and SGLANG_EXTRA_ARGS override the file. Arguments are passed on.
+#
+# A start downloads nothing. Once first: uv run python -m app.aux_models fetch qwen2.5-3b-sglang
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."

@@ -50,6 +50,10 @@ class Server:
     entrypoint: str | None = None
     command: tuple[str, ...] = ()
     gguf: str | None = None
+    base: tuple[str, str] | None = None
+    """The pinned model an adapter was trained on, with its revision."""
+    fetch_args: tuple[str, ...] = ()
+    """What follows ``fetch`` on the command line to download this server's files."""
     unix_socket: bool = False
     """On a Unix socket and without a network, rather than on ``port``."""
     ignored: tuple[str, ...] = ()
@@ -71,6 +75,9 @@ class Options:
     model: str | None = None
     text_only: bool = False
     tcp: bool = False
+    revision: str | None = None
+    gguf: str | None = None
+    image: str | None = None
 
 
 def _slug(model: str) -> str:
@@ -110,9 +117,10 @@ def resolve(
     keys = ("MODEL", "REVISION", "GGUF")
     ignored = tuple(f"{prefix}{key}" for key in keys if named and get(key))
     model = options.model or (None if named else get("MODEL"))
-    revision = None if named else get("REVISION")
-    gguf = None if named else get("GGUF")
+    revision = options.revision or (None if named else get("REVISION"))
+    gguf = options.gguf or (None if named else get("GGUF"))
 
+    asked = name
     adhoc = False
     if (model and model != entry.model) or (gguf and gguf != entry.gguf):
         model = model or entry.model
@@ -186,6 +194,16 @@ def resolve(
     if gpu_gib is not None and memory.min_gpu_gib and gpu_gib < memory.min_gpu_gib:
         warnings.append(f"{name}: below {memory.min_gpu_gib:g} GiB it may not start")
 
+    fetch_args = [asked, "--model", entry.model] if adhoc else [name]
+    if adhoc and entry.gguf:
+        fetch_args += ["--gguf", entry.gguf]
+    if revision and revision != entry.revision:
+        fetch_args += ["--revision", revision]
+
+    image = options.image or get("IMAGE") or entry.image
+    if image != entry.image:
+        fetch_args += ["--image", image]
+
     port = options.port or int(get("PORT") or 0)
     # Asking for a port, by any of the ways, means wanting the server on TCP.
     unix_socket = entry.unix_socket and not (options.tcp or port)
@@ -198,7 +216,7 @@ def resolve(
         runtime=entry.runtime,
         port=port or entry.port,
         unix_socket=unix_socket,
-        image=get("IMAGE") or entry.image,
+        image=image,
         model=entry.model,
         served_model=entry.served_model,
         revision=revision or entry.revision,
@@ -220,6 +238,8 @@ def resolve(
         entrypoint=entry.entrypoint,
         command=tuple(entry.command),
         gguf=entry.gguf,
+        base=(entry.base_model.model, entry.base_model.revision) if entry.base_model else None,
+        fetch_args=tuple(fetch_args),
         ignored=ignored,
         warnings=tuple(warnings),
     )
