@@ -828,7 +828,7 @@ def test_cli_dry_run_starts_nothing_and_shows_the_verdict(
     assert main(argv, make_launcher(docker)) == 0
     out, err = capsys.readouterr()
     assert out.count("docker run -d") == 2 and "fits" not in out
-    assert "embed-8b parse need 38.4 GiB" in err and "fits." in err
+    assert "embed-8b parse need 39.9 GiB" in err and "fits." in err
     assert not any(c[0] in ("run", "pull", "stop") for c in docker.calls)
     assert not make_launcher(docker).queue.tickets()
 

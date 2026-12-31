@@ -52,7 +52,7 @@ Each is also served without `/v1`; `/metrics` and `/health` have no `/v1` form.
 
 | Endpoint | Models | What the gateway does |
 |:--|:--|:--|
-| `POST /v1/chat/completions` | chat, parse | passes the request on |
+| `POST /v1/chat/completions` | chat, parse | passes the request on; for the parser, within its [limits](#limits) |
 | `POST /v1/completions` | chat | passes the request on |
 | `POST /v1/systemone` | decision | passes the request on |
 | `POST /v1/embeddings` | embed | passes it on, or applies the model's input format |
@@ -134,6 +134,50 @@ or the same with `document_url`). The answer is `{"object": "ocr", "model", "pag
 - `output_format` is `markdown` (default) or `text`. The box and class tokens are removed; tables stay as the
   model writes them (LaTeX), which differs from the model repository's own postprocessing.
 - `finish_reason: "length"` means the page was cut off.
+
+### Limits
+
+```yaml
+gateway:
+  parse:
+    max_concurrent: 2          # pages at the parser at once
+    max_waiting: 8             # requests that may wait, each holding its upload
+    queue_timeout_seconds: 30  # longest wait for a turn
+    min_available_gib: 4       # no page is sent with less host memory available
+    max_megapixels: 40
+```
+
+An image is checked before a model is started for it. Its type is read from its first bytes, not from its name
+or declared content type, and its width and height from its header.
+
+| Refusal | When |
+|:--|:--|
+| 413 | the file is over `max_upload_mb`, or the image over `max_megapixels` (a small file can decode to a huge image) |
+| 415 | not one of the types above |
+| 400 | a supported type that cannot be read |
+| 503 `parser_busy` | every place is taken, or no turn came within `queue_timeout_seconds` |
+| 503 `low_memory` | less than `min_available_gib` of host memory is available |
+
+Both 503s carry `Retry-After`. The memory is read after any [auto-start](#starting-on-request), so that idle
+models may first be stopped to make room. On a DGX Spark, two 40-megapixel pages at once lowered the available
+memory by about 2 GiB, so the default floor of 4 leaves as much again. A page of up to 40 megapixels covers A4 and US letter scanned at
+600 dpi; raise `max_megapixels` (150 at most) for larger sheets.
+
+Each request keeps its upload in memory, so the gateway holds at most `max_concurrent` + `max_waiting` of them
+(10), whether they are being parsed, waiting for a turn or waiting for the parser to start. One more is refused
+at once with `parser_busy`, before its upload is read. A client that uploads slowly keeps its place meanwhile.
+
+### Chat requests to the parser
+
+`/v1/chat/completions` also takes the parser, within the same limits. So that nothing gets past them, such a
+request:
+
+- holds text parts and at most one `image_url` part, whose URL is a base64 `data:` URL;
+- asks for one answer (`n`);
+- sets neither `mm_processor_kwargs` nor `media_io_kwargs`.
+
+Anything else is a 400. A chat request has to be read before the gateway knows it is for the parser, so its size
+is checked, and its place taken, only after that. A streamed answer holds its turn until it ends.
 
 ## Typed decisions
 
@@ -245,6 +289,8 @@ Errors have the OpenAI shape, `{"error": {"message", "type", "param", "code"}}`:
 | 403 | the key lacks the scope, or an unlisted `Origin`: see [Access](#access) |
 | 404 | no such model |
 | 409 | `model_busy`: the model is being started or stopped |
+| 413 | the upload or the image is too large: see [Document parsing](#limits) |
+| 415 | the parser does not read this type of file |
 | 429 | `rate_limit_exceeded`: see [Rate limits](#rate-limits) |
 | 503 | the model is not there: see the codes below |
 | 502 | the model server could not be reached or failed; see `docker logs` |
@@ -257,6 +303,8 @@ Errors have the OpenAI shape, `{"error": {"message", "type", "param", "code"}}`:
 | `model_not_available` | something would have to be downloaded first |
 | `model_start_failed` | the start failed; see the gateway's log |
 | `model_stop_failed` | the stop failed; see the gateway's log |
+| `parser_busy` | every parse slot stayed taken: see [Document parsing](#limits) |
+| `low_memory` | too little host memory to take on a page |
 
 A server's own refusal (a prompt that is too long, say) keeps its status and message. A server that was not
 reached, or answered with a temporary error, is tried three times; a slow answer is not asked for again, and

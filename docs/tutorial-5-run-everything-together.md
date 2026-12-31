@@ -26,10 +26,10 @@ cd aie-local-llm
 uv run python -m app.aux_models check parse embed-8b rerank-8b qwen3.5-9b
 ```
 
-Together they need 111.9 GiB, a few more than a 128 GB DGX Spark has free, so the check says they do not
+Together they need 113.4 GiB, a few more than a 128 GB DGX Spark has free, so the check says they do not
 fit. The difference is the reranker: it is planned at 29 GiB, what it takes for requests of 64 pairs. With
 all four busy as in step 2 it peaked at about 22 GB, so for this mix plan it at 22 GiB, which brings the total to
-104.9 GiB:
+106.4 GiB:
 
 ```bash
 uv run python -m app.aux_models up parse embed-8b

@@ -40,6 +40,13 @@ gateway:
   timeout_seconds: 600
   max_connections: 100
   max_upload_mb: 20
+  # The parse endpoint (docs/gateway.md, "Document parsing"). max_upload_mb above limits the image's size.
+  parse:
+    max_concurrent: 2  # pages at the parser at once
+    max_waiting: 8  # requests that may wait, each holding its upload; more are refused at once
+    queue_timeout_seconds: 30  # longest wait for a turn
+    min_available_gib: 4  # no page is sent with less host memory available
+    max_megapixels: 40
   # Starting on request (docs/gateway.md). A stopped entry with auto_start is started for a request
   # that sends "X-Auto-Start: true", or for every request with this switch on.
   auto_start: false
@@ -386,4 +393,5 @@ models:
     revision: c06ae3d0360b0c7ad02dd2c8ca678eb8d379f423
     port: 8012
     # 4.9 GiB keeps the memory fraction of 0.04 on a 128 GB machine, below which it has not started.
-    memory: {gpu_gib: 4.9, host_gib: 4}
+    # Its host memory: 4.1 GiB idle, 5.2 with two 40-megapixel pages in hand.
+    memory: {gpu_gib: 4.9, host_gib: 5.5}

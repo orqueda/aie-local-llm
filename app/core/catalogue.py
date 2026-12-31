@@ -60,6 +60,21 @@ class RateLimit(_Strict):
     tokens_per_minute: int | None = Field(default=None, gt=0)
 
 
+class ParseLimits(_Strict):
+    """What the parse endpoint takes on."""
+
+    max_concurrent: int = Field(default=2, gt=0)
+    """Pages sent to the parser at once."""
+    max_waiting: int = Field(default=8, ge=0)
+    """Requests that may wait for a turn, each holding its upload. More are refused at once."""
+    queue_timeout_seconds: float = Field(default=30, ge=0)
+    """How long a request waits for its turn."""
+    min_available_gib: float = Field(default=4, ge=0)
+    """Host memory that must be available for a page to be sent."""
+    max_megapixels: float = Field(default=40, gt=0, le=150)
+    """Largest image. Above 178 the decoder that reads the size refuses on its own."""
+
+
 class Gateway(_Strict):
     """Where the gateway listens and how it talks to the model servers."""
 
@@ -86,6 +101,7 @@ class Gateway(_Strict):
     """Web origins, besides the gateway's own, whose requests are accepted."""
     rate_limits: dict[str, RateLimit] = Field(default_factory=dict)
     """By key label."""
+    parse: ParseLimits = Field(default_factory=ParseLimits)
 
 
 class Alias(_Strict):

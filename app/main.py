@@ -17,6 +17,7 @@ from app.core.config import REPO_ROOT
 from app.services.auth import Access, configured_keys
 from app.services.host_metrics import MemoryMetrics
 from app.services.lifecycle import STARTED_BY, Lifecycle
+from app.services.parse_guards import ParseGuard
 from app.services.rate_limiter import RateLimiter
 from app.services.reverse_proxy import Proxy, new_client
 from app.services.telemetry import Telemetry
@@ -55,6 +56,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             ", ".join(sorted(unknown)),
         )
     app.state.limiter = RateLimiter(settings.rate_limits)
+    app.state.parse_guard = ParseGuard(settings.parse)
     app.state.lifecycle = _lifecycle()
     async with new_client(
         timeout_s=settings.timeout_seconds, max_connections=settings.max_connections
@@ -95,6 +97,8 @@ app.state.telemetry = Telemetry()
 app.state.access = Access()
 # Replaced at startup with the limits of the catalogue; this one has none.
 app.state.limiter = RateLimiter()
+# Replaced at startup with the limits of the catalogue.
+app.state.parse_guard = ParseGuard()
 # Replaced at startup; this one starts no model.
 app.state.lifecycle = Lifecycle()
 app.add_middleware(GatewayMiddleware)

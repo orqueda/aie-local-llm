@@ -9,12 +9,19 @@ from pydantic import ValidationError
 from starlette.datastructures import UploadFile
 
 from app.api import forward
-from app.api.deps import get_lifecycle, get_proxy, get_registry, get_settings
+from app.api.deps import (
+    get_lifecycle,
+    get_parse_guard,
+    get_proxy,
+    get_registry,
+    get_settings,
+)
 from app.core.catalogue import Gateway
 from app.schemas.parse import Page, ParseOptions, ParseRequest, ParseResponse, UsageInfo
 from app.services.adapters import parse
 from app.services.errors import BadRequest
 from app.services.lifecycle import Lifecycle
+from app.services.parse_guards import ParseGuard
 from app.services.registry import Registry, Resolved
 from app.services.reverse_proxy import Proxy
 
@@ -69,7 +76,10 @@ async def parse_image(
     proxy: Proxy = Depends(get_proxy),
     settings: Gateway = Depends(get_settings),
     lifecycle: Lifecycle = Depends(get_lifecycle),
+    guard: ParseGuard = Depends(get_parse_guard),
 ) -> ParseResponse:
+    # Before the upload is read: only so many are held at once.
+    request.state.releases.append(guard.admit())
     max_image = int(settings.max_upload_mb * 1024 * 1024)
     # Base64 in JSON is a third longer than the image.
     body = await _limited(request, max_image * 4 // 3 + 65536)
@@ -78,17 +88,22 @@ async def parse_image(
         options, image, filename = await (_from_form if multipart else _from_json)(body)
     except ValidationError as exc:
         raise RequestValidationError(exc.errors()) from exc
+    # Before a model is started for it.
+    guard.check_image(image, max_image)
 
     async def attempt(resolved: Resolved) -> ParseResponse:
         model = resolved.model.model
-        upstream = parse.request_body(
-            model, image, options.output_format, resolved.default_params, max_image
-        )
         record = forward.record_of(request)
         record.set({"parse.file.type": parse.media_type(image), "parse.file.size": len(image)})
         if filename:
             record.set({"parse.file.name": filename[:256]})
-        data, _ = await proxy.json(f"{resolved.model.url}/chat/completions", upstream)
+        # After any start, so that idle models may have been stopped to make room.
+        async with guard.slot():
+            # Built here: a waiting request holds no encoded copy of its image.
+            upstream = parse.request_body(
+                model, image, options.output_format, resolved.default_params
+            )
+            data, _ = await proxy.json(f"{resolved.model.url}/chat/completions", upstream)
         record.usage(data.get("usage"))
         text, finish_reason = parse.page(data)
         record.content("output", text)
@@ -99,7 +114,7 @@ async def parse_image(
         )
 
     def sent(defaults: Mapping[str, Any]) -> dict[str, Any]:
-        return parse.request_body("", image, options.output_format, dict(defaults), max_image)
+        return parse.request_body("", image, options.output_format, dict(defaults))
 
     return await forward.serve(
         request, registry, lifecycle, options.model, ("parse",), attempt, sent=sent

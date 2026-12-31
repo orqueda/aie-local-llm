@@ -22,9 +22,9 @@ from app.services.host_metrics import MemoryMetrics, Sample
 from app.services.rate_limiter import RateLimiter
 from app.services.telemetry import Telemetry
 from tests.conftest import BASE_URL, Servers
+from tests.conftest import PNG_BASE64 as PNG
 
 CHAT = {"model": "chat-main", "messages": [{"role": "user", "content": "private question"}]}
-PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n0000").decode()
 RERANK = {"model": "ranker", "query": "q", "documents": ["0.5", "2.0"]}
 DECIDE = {
     "model": "kev-latest",

@@ -7,9 +7,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.conftest import Servers
+from tests.conftest import PNG, Servers
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 16
 PNG_URL = "data:image/png;base64," + base64.b64encode(PNG).decode()
 
 
@@ -160,8 +159,8 @@ def b64(data: bytes) -> str:
     [
         ({"url": "http://127.0.0.1:8010/v1/models"}, 400, "does not fetch"),
         ({"image_base64": "%%%"}, 400, "base64"),
-        ({"image_base64": b64(b"%PDF-1.7")}, 400, "PDF"),
-        ({"image_base64": b64(b"hello")}, 400, "not an image"),
+        ({"image_base64": b64(b"%PDF-1.7")}, 415, "PDF"),
+        ({"image_base64": b64(b"hello")}, 415, "not an image"),
         ({"image_base64": b64(PNG + b"0" * 2000)}, 413, "too large"),
         ({"image_base64": b64(PNG + b"0" * 100_000)}, 413, "too large"),
         ({}, 400, "exactly one"),

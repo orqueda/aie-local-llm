@@ -106,3 +106,25 @@ class RateLimited(GatewayError):
     status_code = 429
     type = "rate_limit_error"
     code = "rate_limit_exceeded"
+
+
+class UnsupportedImage(BadRequest):
+    """The bytes are not of a type the parser reads."""
+
+    status_code = 415
+
+
+class ParserBusy(GatewayError):
+    """Every parse slot stayed taken for as long as the request would wait."""
+
+    status_code = 503
+    type = "service_unavailable_error"
+    code = "parser_busy"
+
+
+class LowMemory(GatewayError):
+    """The host has too little memory to take on a page."""
+
+    status_code = 503
+    type = "service_unavailable_error"
+    code = "low_memory"

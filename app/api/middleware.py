@@ -30,6 +30,8 @@ class GatewayMiddleware:
         given = headers.get("x-request-id", "")
         request_id = given if _REQUEST_ID.match(given) else uuid.uuid4().hex
         state = scope.setdefault("state", {})
+        # Calls that give back what the request holds, made when its response has ended.
+        state["releases"] = []
         telemetry = scope["app"].state.telemetry
         # As the routes see it, below a root path if the server was given one.
         path = scope["path"].removeprefix(scope.get("root_path", ""))
@@ -92,8 +94,8 @@ class GatewayMiddleware:
             raise
         finally:
             # Reached after the last chunk, and when a client leaves part way through.
-            for release in state.get("releases", ()):
-                release()  # the model is no longer in use
+            for release in state["releases"]:
+                release()  # a model no longer in use, a parse slot or place
             if reservation := state.get("reservation"):
                 reservation.settle(record.tokens_used(status, reservation.estimate.prompt))
             telemetry.finish(

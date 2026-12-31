@@ -76,9 +76,8 @@ async def serve[T](
     named = registry.fitting(requested, roles)
     # Before anything is started or sent.
     _reserve(request, registry.resolved(requested, named[0]), sent)
-    releases: list[Callable[[], None]] = []
     # Released by the middleware once the response, streamed ones included, has ended.
-    request.state.releases = releases
+    releases: list[Callable[[], None]] = request.state.releases
 
     async def alive(models: Sequence[Model]) -> list[Model]:
         # Probing a server blocks, so it runs off the event loop.

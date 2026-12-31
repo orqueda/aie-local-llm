@@ -1,5 +1,7 @@
 """A small catalogue and fake model servers: no GPU, engine or network."""
 
+import base64
+import io
 import json
 import os
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -8,12 +10,14 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
-from app.api.deps import get_proxy, get_registry, get_settings
+from app.api.deps import get_parse_guard, get_proxy, get_registry, get_settings
 from app.aux_models.launcher import Container
 from app.core.catalogue import Catalogue
 from app.main import app
 from app.services.health import Prober
+from app.services.parse_guards import ParseGuard
 from app.services.registry import Registrations, Registry
 from app.services.reverse_proxy import Proxy
 from tests.fake_launcher import container
@@ -27,6 +31,16 @@ for _key in ("GATEWAY_API_KEY", "AIE_INFERENCE_KEY_HASHES"):
 for _key in [k for k in os.environ if k.startswith("OTEL_") or k == "GATEWAY_TRACE_CONTENT"]:
     del os.environ[_key]
 
+
+def image_bytes(kind: str = "PNG", size: tuple[int, int] = (2, 2)) -> bytes:
+    """A small real image."""
+    out = io.BytesIO()
+    Image.new("RGB", size, "white").save(out, kind)
+    return out.getvalue()
+
+
+PNG = image_bytes()
+PNG_BASE64 = base64.b64encode(PNG).decode()
 _IMAGE = "example/server@sha256:" + "0" * 64
 # A name the gateway answers to.
 BASE_URL = "http://127.0.0.1:9100"
@@ -216,10 +230,12 @@ def registry(answering: set[str], starting: set[str]) -> Registry:
 def client(registry: Registry, servers: Servers) -> Iterator[TestClient]:
     proxy = Proxy(httpx.AsyncClient(transport=httpx.MockTransport(servers.handle)), base_delay_s=0)
     settings = make_catalogue().gateway
+    guard = ParseGuard(settings.parse, available_gib=lambda: 100.0)
     overrides: dict[Callable[..., Any], Callable[..., Any]] = {
         get_registry: lambda: registry,
         get_proxy: lambda: proxy,
         get_settings: lambda: settings,
+        get_parse_guard: lambda: guard,
     }
     app.dependency_overrides.update(overrides)
     try:

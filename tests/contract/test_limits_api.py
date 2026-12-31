@@ -16,13 +16,12 @@ from app.main import app
 from app.services.auth import digest
 from app.services.lifecycle import Lifecycle
 from app.services.rate_limiter import IMAGE_TOKENS, RateLimiter
-from tests.conftest import BASE_URL, Servers, make_catalogue
+from tests.conftest import BASE_URL, PNG_BASE64, Servers, make_catalogue
 
 CHAT = {"model": "small", "messages": [{"role": "user", "content": "hi"}]}
 CHAT_PROMPT = 2  # "user" and "hi", at four characters a token
 USER = {"Authorization": "Bearer user-key"}
 OTHER = {"Authorization": "Bearer other-key"}
-PNG = "iVBORw0KGgo="
 
 
 class Clock:
@@ -191,7 +190,7 @@ def test_a_page_is_counted_for_its_image_and_prompt(
     client: TestClient, limit: Any, path: str
 ) -> None:
     limiter = limit(tokens=20_000)
-    body = {"model": "parser", "image_base64": PNG}
+    body = {"model": "parser", "image_base64": PNG_BASE64}
     assert client.post(path, json=body, headers=USER).status_code == 200
     assert 20_000 - IMAGE_TOKENS - 100 < left(limiter) <= 20_000 - IMAGE_TOKENS
 

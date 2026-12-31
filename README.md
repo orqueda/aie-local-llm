@@ -91,7 +91,7 @@ available now                 114.8
 - reserve                       8.0
 = free for a new model        106.8
 
-qwen3.5-9b embed-8b parse need 78.4 GiB (64.9 GPU + 13.5 host): fits.
+qwen3.5-9b embed-8b parse need 79.9 GiB (64.9 GPU + 15 host): fits.
 ```
 
 Models load one at a time: a second `up` waits for its turn (`--queue-timeout` sets for how long), then
