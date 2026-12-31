@@ -7,7 +7,8 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Sequence
+import tempfile
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ from app.aux_models.launcher import (
     PORT_LABEL,
     ROLE_LABEL,
     RUNTIME_LABEL,
+    SOCKET_LABEL,
     STARTED_LABEL,
     FollowedLog,
     Launcher,
@@ -34,6 +36,8 @@ from app.core.catalogue import CacheFile, Catalogue, get_catalogue
 REPO = Path(__file__).parents[2]
 CATALOGUE = get_catalogue()
 TOTAL = 121.69
+QWEN_REVISION = CATALOGUE.models["qwen3.5-9b"].revision
+assert QWEN_REVISION
 PARSE_REVISION = CATALOGUE.models["parse"].revision
 assert PARSE_REVISION
 EMBED = "aie-local-llm-embed-8b"
@@ -55,10 +59,14 @@ class FakeDocker:
     def __init__(self, home: Path, templates: Path) -> None:
         self.home = home
         self.templates = templates
+        self.sockets = home / "sockets"
+        """The fixture makes it a short path, as a socket's has to be."""
         self.calls: list[list[str]] = []
         self.containers: dict[str, dict[str, str]] = {}
         self.images_present = True
         self.publish = "127.0.0.1"
+        self.network = "none"
+        """What docker says the network of a container started without one is."""
         self.has_draft = True
         self.has_model = True
         self.exit_on_logs = False
@@ -92,6 +100,8 @@ class FakeDocker:
                 cache_draft(self.home, call[-1] or "fetched")
         elif call[0] == "run":
             (self.templates / call[-1].removeprefix("/out/")).write_text("template")
+        elif call[0] == "inspect":
+            out = f"{self.network}\n"
         elif call[0] == "port":
             out = f"8000/tcp -> {self.publish}:{self.containers[call[1]][PORT_LABEL]}\n"
         elif call[0] == "stop":
@@ -105,8 +115,9 @@ class FakeDocker:
     @staticmethod
     def _row(name: str, labels: dict[str, str]) -> str:
         keys = (NAME_LABEL, MODEL_LABEL, ROLE_LABEL, PORT_LABEL, GPU_LABEL, HOST_LABEL)
-        ports = f"127.0.0.1:{labels[PORT_LABEL]}->8000/tcp"
-        later = [labels.get(k, "") for k in (STARTED_LABEL, RUNTIME_LABEL)]
+        port = labels[PORT_LABEL]
+        ports = f"127.0.0.1:{port}->8000/tcp" if port else ""
+        later = [labels.get(k, "") for k in (STARTED_LABEL, RUNTIME_LABEL, SOCKET_LABEL)]
         row = [name, *[labels[k] for k in keys], "running", ports, *later]
         return "\t".join(row) + "\n"
 
@@ -147,9 +158,13 @@ def cache_model(home: Path, repo: str, revision: str, *, missing: str = "") -> N
 
 
 @pytest.fixture
-def docker(tmp_path: Path) -> FakeDocker:
+def docker(tmp_path: Path) -> Iterator[FakeDocker]:
     (tmp_path / "templates").mkdir()
-    return FakeDocker(tmp_path / "home", tmp_path / "templates")
+    cache_model(tmp_path / "home", "Qwen--Qwen3.5-9B", str(QWEN_REVISION))
+    fake = FakeDocker(tmp_path / "home", tmp_path / "templates")
+    with tempfile.TemporaryDirectory(prefix="aie-", dir="/tmp") as sockets:
+        fake.sockets = Path(sockets) / "sockets"
+        yield fake
 
 
 def make_launcher(docker: FakeDocker, **kwargs: Any) -> Launcher:
@@ -166,6 +181,7 @@ def make_launcher(docker: FakeDocker, **kwargs: Any) -> Launcher:
         "sleep": lambda seconds: None,
         "download": lambda url: b"vocabulary",
         "follow": docker.follow,
+        "socket_dir": str(docker.sockets),
     }
     return Launcher("~/.cache/aux", **{**defaults, **kwargs})
 
@@ -1053,3 +1069,121 @@ def test_an_offline_chat_template_is_made_without_a_network(docker: FakeDocker) 
     offline(docker).up([rerank])
     made = next(c for c in docker.calls if "--entrypoint" in c)
     assert flag(made, "--network") == "none" and "HF_HUB_OFFLINE=1" in made
+
+
+# --------------------------------------------------------------------------------------------
+# A server on a Unix socket, without a network
+# --------------------------------------------------------------------------------------------
+
+
+def socket_of(docker: FakeDocker, name: str = "qwen3.5-9b") -> Path:
+    return docker.sockets / name / "server.sock"
+
+
+def test_a_socket_server_has_no_network_port_or_token(docker: FakeDocker) -> None:
+    command = make_launcher(docker).command(server("qwen3.5-9b"))
+
+    assert flag(command, "--network") == "none" and "-p" not in command
+    assert flag(command, "--uds") == "/run/aie/server.sock"
+    assert f"{socket_of(docker).parent}:/run/aie" in command
+    assert "HF_HUB_OFFLINE=1" in command and "HF_TOKEN" not in command
+    assert f"{SOCKET_LABEL}={socket_of(docker)}" in command and f"{PORT_LABEL}=" in command
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "port"),
+    [
+        ({"options": Options(tcp=True)}, 8000),
+        ({"options": Options(port=8500)}, 8500),
+        ({"env": {"VLLM_PORT": "8111"}, "env_prefix": "VLLM_", "named": False}, 8111),
+    ],
+)
+def test_asking_for_a_port_publishes_one_instead(
+    docker: FakeDocker, kwargs: dict[str, Any], port: int
+) -> None:
+    command = make_launcher(docker).command(server("qwen3.5-9b", **kwargs))
+
+    assert flag(command, "-p") == f"127.0.0.1:{port}:8000"
+    assert "--network" not in command and "--uds" not in command
+    assert "HF_TOKEN" in command and f"{PORT_LABEL}={port}" in command
+    assert not any(a.startswith(SOCKET_LABEL) for a in command)
+
+
+def test_other_entries_keep_their_ports(docker: FakeDocker) -> None:
+    command = make_launcher(docker).command(server("gemma-4-26b"))
+    assert flag(command, "-p") == "127.0.0.1:8004:8000" and "--uds" not in command
+
+
+def test_up_makes_a_private_directory_and_removes_an_old_socket(docker: FakeDocker) -> None:
+    path = socket_of(docker)
+    path.parent.mkdir(parents=True, mode=0o755)
+    path.touch()  # left by the last run
+    said: list[str] = []
+    waited: list[str] = []
+
+    def ready(url: str, *_: Any) -> float:
+        waited.append(url)
+        return 1.0
+
+    # Something else on the entry's port does not matter.
+    launcher = make_launcher(docker, in_use=lambda port: True, echo=said.append, ready=ready)
+    launcher.up([server("qwen3.5-9b")])
+
+    assert not path.exists()
+    for directory in (path.parent, path.parent.parent):
+        assert directory.stat().st_mode & 0o777 == 0o700
+    assert waited == ["http://aie-local-llm-qwen3.5-9b.socket/v1"]
+    assert any("without a network" in line and str(path) in line for line in said)
+
+
+def test_up_stops_a_socket_server_that_has_a_network(docker: FakeDocker) -> None:
+    docker.network = "bridge"
+    with pytest.raises(LauncherError, match="has a network"):
+        make_launcher(docker).up([server("qwen3.5-9b")])
+    assert not docker.containers
+
+
+def test_up_does_not_start_a_socket_server_without_its_weights(docker: FakeDocker) -> None:
+    hub = docker.home / ".cache/huggingface/hub/models--Qwen--Qwen3.5-9B"
+    (hub / "snapshots" / str(QWEN_REVISION) / "model-2.safetensors").unlink()
+    with pytest.raises(
+        LauncherError, match=f"hf download Qwen/Qwen3.5-9B --revision {QWEN_REVISION}"
+    ):
+        make_launcher(docker).up([server("qwen3.5-9b")])
+    assert not docker.server_calls()
+    # With a port it has a network, and downloads what it lacks itself.
+    make_launcher(docker).up([server("qwen3.5-9b", options=Options(tcp=True))])
+
+
+def test_a_socket_path_that_is_too_long_is_refused(docker: FakeDocker) -> None:
+    launcher = make_launcher(docker, socket_dir="~/" + "s" * 100)
+    with pytest.raises(LauncherError, match="too long for a socket"):
+        launcher.up([server("qwen3.5-9b")])
+    assert not docker.server_calls()
+
+
+def test_a_socket_server_is_asked_on_its_socket(docker: FakeDocker) -> None:
+    asked: list[int | str] = []
+
+    def alive(at: int | str) -> bool:
+        asked.append(at)
+        return True
+
+    launcher = make_launcher(docker, alive=alive)
+    launcher.up([server("qwen3.5-9b")], wait=False)
+    [container] = launcher.containers()
+
+    assert container.at == str(socket_of(docker)) == container.socket
+    assert launcher.state(container) == "running" and asked == [container.socket]
+    assert re.search(r"qwen3.5-9b.*Unix socket\s+ready", launcher.status()[1])
+
+
+def test_tcp_option_prints_a_command_with_a_port(capsys: pytest.CaptureFixture[str]) -> None:
+    launcher = Launcher(None, memory=lambda: HostMemory(115.0, TOTAL), run=no_containers)
+    assert main(["up", "qwen3.5-9b", "--tcp", "--dry-run"], launcher) == 0
+    printed = capsys.readouterr().out
+    assert "-p 127.0.0.1:8000:8000" in printed and "--uds" not in printed
+
+
+def no_containers(args: Sequence[str], **_: Any) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(list(args), 0, "", "")

@@ -50,6 +50,8 @@ class Server:
     entrypoint: str | None = None
     command: tuple[str, ...] = ()
     gguf: str | None = None
+    unix_socket: bool = False
+    """On a Unix socket and without a network, rather than on ``port``."""
     ignored: tuple[str, ...] = ()
     """Variables that were set but lost to a named model."""
     warnings: tuple[str, ...] = ()
@@ -68,6 +70,7 @@ class Options:
     max_model_len: int | None = None
     model: str | None = None
     text_only: bool = False
+    tcp: bool = False
 
 
 def _slug(model: str) -> str:
@@ -183,13 +186,18 @@ def resolve(
     if gpu_gib is not None and memory.min_gpu_gib and gpu_gib < memory.min_gpu_gib:
         warnings.append(f"{name}: below {memory.min_gpu_gib:g} GiB it may not start")
 
+    port = options.port or int(get("PORT") or 0)
+    # Asking for a port, by any of the ways, means wanting the server on TCP.
+    unix_socket = entry.unix_socket and not (options.tcp or port)
+
     return Server(
         name=name,
         description=entry.description,
         role=entry.role,
         kind=entry.kind,
         runtime=entry.runtime,
-        port=options.port or int(get("PORT") or entry.port),
+        port=port or entry.port,
+        unix_socket=unix_socket,
         image=get("IMAGE") or entry.image,
         model=entry.model,
         served_model=entry.served_model,

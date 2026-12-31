@@ -11,8 +11,10 @@ uv sync
 uv run python -m app        # the address in config/models.yaml: http://127.0.0.1:9100
 ```
 
-`uv run uvicorn app.main:app --port <port>` works too. Each model server also answers on its own port on
-`127.0.0.1`, for use on this machine only (the benchmarks do).
+`uv run uvicorn app.main:app --port <port>` works too. A model server also answers on its own port on
+`127.0.0.1`, for use on this machine only (the benchmarks do), except one on a
+[Unix socket](../README.md#servers-without-a-network): the gateway is the way to that one. `/health` shows it
+as `http://<name>.socket/v1`, an address only the gateway can use.
 
 ## Which models it serves
 
@@ -64,6 +66,7 @@ Each is also served without `/v1`; `/metrics` and `/health` have no `/v1` form.
 | `GET /health`, `/health/{role}` | all | the running models; a role with none is a 503 |
 | `GET /health/liveliness`, `/health/readiness` | - | the process answers; its configuration is loaded |
 | `GET /metrics` | - | Prometheus metrics (not under `/v1`) |
+| `GET /metrics/{entry}` | all | a running model server's own `/metrics`, passed on (not under `/v1`) |
 
 Where the gateway passes a request on, every field reaches the server, including tools, `response_format`,
 `reasoning_effort`, `chat_template_kwargs` and image input, and the server's answer comes back unchanged.
@@ -323,7 +326,9 @@ an OTLP endpoint is configured. Prompts and answers are left out of traces unles
 ## Access
 
 The gateway listens on `127.0.0.1` (`gateway.host`); keep it there on a shared network. The model servers' own
-ports have no key: anything that can reach them can use a running model, whatever the gateway requires.
+ports have no key: anything that can reach them can use a running model, whatever the gateway requires. A
+model on a [Unix socket](../README.md#servers-without-a-network) has no port: only your user can open its
+socket.
 
 ### Keys
 
@@ -346,7 +351,7 @@ curl http://127.0.0.1:9100/v1/models -H "Authorization: Bearer $AIE_KEY_INGEST"
 |:--|:--|
 | `infer` | every endpoint but `/model/stop` |
 | `admin` | every endpoint |
-| `metrics` | `/metrics` only |
+| `metrics` | `/metrics` and `/metrics/{entry}` only |
 
 - Once any key is set, every request needs one, except `/health/liveliness` and `/health/readiness`. A missing
   or wrong key is a 401, a key without the scope a 403.

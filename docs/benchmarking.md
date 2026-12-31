@@ -24,6 +24,10 @@ thinking on, `tools`/`json` requests get `--thinking-max-tokens` (default 8192) 
 
 ## Workflow
 
+The benchmark tools call a server on its port. `qwen3.5-9b` uses a
+[Unix socket](../README.md#servers-without-a-network) unless started with `--tcp`; the commands below name
+other checkpoints, which have ports.
+
 ```bash
 # 1. Optional: drop the model's files from the page cache so the load is a true cold start.
 uv run python bench/serve_bench.py evict ~/.cache/huggingface/hub/models--Qwen--Qwen3.8-27B-FP8

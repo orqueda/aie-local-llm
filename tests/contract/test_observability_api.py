@@ -432,3 +432,55 @@ def test_startup_reads_the_environment_and_leaves_the_frameworks_telemetry_off(
 
     assert app.state.telemetry is unconfigured
     assert trace.get_tracer_provider() is provider  # nothing set a global one
+
+
+# --------------------------------------------------------------------------------------------
+# A model server's metrics, passed on
+# --------------------------------------------------------------------------------------------
+
+METRICS = b"vllm:num_requests_running 1.0\n"
+
+
+def test_a_model_servers_metrics_are_passed_on(
+    client: TestClient, servers: Servers, starting: set[str]
+) -> None:
+    starting.add("idle")
+    servers.replies.append(
+        httpx.Response(200, content=METRICS, headers={"content-type": "text/plain; version=0.0.4"})
+    )
+
+    response = client.get("/metrics/idle")
+
+    assert response.status_code == 200 and response.content == METRICS
+    assert response.headers["content-type"].startswith("text/plain; version=0.0.4")
+    assert servers.requests[-1][0] == "http://127.0.0.1:8999/metrics"
+
+
+def test_metrics_of_a_model_that_is_not_there(
+    client: TestClient, servers: Servers, starting: set[str]
+) -> None:
+    assert client.get("/metrics/idle").status_code == 503
+    # "small" runs elsewhere, and its server is not this gateway's to pass on.
+    for name in ("small", "unknown"):
+        assert client.get(f"/metrics/{name}").status_code == 404
+    starting.add("idle")
+    for reply in (httpx.Response(404), httpx.ConnectError("gone")):
+        servers.replies.append(reply)
+        assert client.get("/metrics/idle").status_code == 502
+
+
+@pytest.mark.parametrize("scope", ["metrics", "infer"])
+def test_the_metrics_of_a_model_need_a_key(
+    client: TestClient,
+    servers: Servers,
+    starting: set[str],
+    monkeypatch: pytest.MonkeyPatch,
+    scope: str,
+) -> None:
+    monkeypatch.setenv("AIE_INFERENCE_KEY_HASHES", f"reader:{digest('secret')}:{scope}")
+    starting.add("idle")
+    servers.replies.append(httpx.Response(200, content=METRICS))
+
+    assert client.get("/metrics/idle").status_code == 401
+    headers = {"Authorization": "Bearer secret"}
+    assert client.get("/metrics/idle", headers=headers).status_code == 200

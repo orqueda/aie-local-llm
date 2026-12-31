@@ -37,8 +37,13 @@ Its entry therefore sets `--reasoning-parser qwen3`, which keeps the thinking ap
 direct answers (the model's own documented switch, see
 [Qwen's vLLM deployment guide](https://qwen.readthedocs.io/en/latest/deployment/vllm.html)).
 
+The server runs without a network ([why](../README.md#servers-without-a-network)), so download the model
+first, once:
+
 ```bash
 cd aie-local-llm
+uvx --from 'huggingface_hub[cli]' hf download Qwen/Qwen3.5-9B \
+  --revision c202236235762e1c871ad0ccb60c8ee5ba337b9a
 bash docker/vllm/run.sh
 ```
 
@@ -52,10 +57,9 @@ Each request then takes longer and needs a larger `max_tokens`. vLLM logs a "dup
 your value. The reasoning comes back in the response's `reasoning` field, so `content` holds only the final
 answer. The gateway returns both as the server sends them.
 
-Before starting, the script checks that the model fits in free memory, and refuses if it does not. The
-first run downloads the model to `~/.cache/huggingface` (several GB) — expect this step to take a few
-minutes depending on your network. The script returns when the server answers. If that takes longer than
-10 minutes, the server keeps starting; this waits for it:
+Before starting, the script checks that the model fits in free memory and is downloaded, and refuses if not.
+The download goes to `~/.cache/huggingface` (about 19 GB). The script returns when the server answers. If
+that takes longer than 10 minutes, the server keeps starting; this waits for it:
 
 ```bash
 uv run python -m app.aux_models wait qwen3.5-9b
@@ -79,7 +83,7 @@ uv run python -m app        # http://127.0.0.1:9100
 
 ```bash
 curl http://127.0.0.1:9100/health
-# {"status":"ok","chat":[{"name":"qwen3.5-9b","model":"Qwen/Qwen3.5-9B","url":"http://127.0.0.1:8000/v1"}],
+# {"status":"ok","chat":[{"name":"qwen3.5-9b","model":"Qwen/Qwen3.5-9B","url":"http://qwen3.5-9b.socket/v1"}],
 #  "decision":[],"embed":[],"rerank":[],"parse":[]}
 
 curl http://127.0.0.1:9100/v1/models

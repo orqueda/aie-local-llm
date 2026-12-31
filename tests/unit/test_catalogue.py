@@ -96,3 +96,22 @@ def test_every_model_can_start_on_request_but_only_when_asked() -> None:
     assert not catalogue.gateway.auto_start
     assert all(entry.auto_start for entry in catalogue.models.values() if entry.runtime)
     assert not any(entry.fallbacks for entry in catalogue.models.values())
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"socket_dir": "~/.cache/aie-local-llm/sockets"}, "outside cache_dir"),
+        ({"models": {"kev-4b": {"unix_socket": True}}}, "for vLLM servers"),
+    ],
+)
+def test_bad_socket_settings_are_rejected(change: dict[str, Any], message: str) -> None:
+    data = get_catalogue().model_dump()
+    for name, extra in change.pop("models", {}).items():
+        data["models"][name] |= extra
+    with pytest.raises(ValueError, match=message):
+        Catalogue.model_validate(data | change)
+
+
+def test_only_the_default_chat_model_is_on_a_socket() -> None:
+    assert [n for n, e in get_catalogue().models.items() if e.unix_socket] == ["qwen3.5-9b"]

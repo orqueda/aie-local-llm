@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from app.aux_models.launcher import Container, Launcher, LauncherError
+from app.core import unix_sockets
 from app.core.catalogue import Catalogue, ModelEntry
 from app.services.errors import BadRequest, ModelNotRunning, UnknownModel
 from app.services.health import Prober
@@ -87,7 +88,10 @@ def _model(name: str, entry: ModelEntry) -> Model:
 
 def _registered(container: Container, listed: Model | None) -> Model:
     """What the container serves, with the catalogue's settings for its name if it has any."""
-    url = f"http://127.0.0.1:{container.port}/v1"
+    if container.socket:
+        url = unix_sockets.url_for(container.model_name, container.socket)
+    else:
+        url = f"http://127.0.0.1:{container.port}/v1"
     runtime = container.runtime or (listed.runtime if listed else None)
     model = listed or Model(container.model_name, container.role, container.model, url, url)
     return replace(

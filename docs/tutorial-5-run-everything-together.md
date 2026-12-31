@@ -151,7 +151,7 @@ stopping it also removes it, no extra step needed:
 uv run python -m app.aux_models down parse        # parser (8012)
 uv run python -m app.aux_models down embed-8b     # embedder (8010)
 uv run python -m app.aux_models down rerank-8b    # reranker (8011)
-uv run python -m app.aux_models down qwen3.5-9b   # chat LLM (8000)
+uv run python -m app.aux_models down qwen3.5-9b   # chat LLM
 ```
 
 Recheck `uv run python -m app.aux_models check` (free memory and what runs) after each one if you're

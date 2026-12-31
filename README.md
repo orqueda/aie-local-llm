@@ -110,20 +110,21 @@ answers. All four can run at once if they fit.
 
 | Script | Default model (name in the catalogue) | Address |
 |---|---|---|
-| `docker/vllm/run.sh` | `Qwen/Qwen3.5-9B` (`qwen3.5-9b`) | `127.0.0.1:8000` |
+| `docker/vllm/run.sh` | `Qwen/Qwen3.5-9B` (`qwen3.5-9b`) | a [Unix socket](#servers-without-a-network); `127.0.0.1:8000` with `--tcp` |
 | `docker/vllm-lmcache/run.sh` | `Qwen/Qwen2.5-3B-Instruct` (`qwen2.5-3b-lmcache`) | `127.0.0.1:8001` |
 | `docker/sglang/run.sh` | `Qwen/Qwen2.5-3B-Instruct` (`qwen2.5-3b-sglang`) | `127.0.0.1:30000` |
 | `docker/llamacpp/run.sh` | Qwen3.8-27B, 8-bit GGUF (`qwen3.8-27b-gguf`) | `127.0.0.1:8002` |
 
 ```bash
+uvx --from 'huggingface_hub[cli]' hf download Qwen/Qwen3.5-9B \
+  --revision c202236235762e1c871ad0ccb60c8ee5ba337b9a   # about 19 GB, once
 bash docker/vllm/run.sh
-docker ps --format '{{.Names}} {{.Ports}}'   # confirm 127.0.0.1:8000, not 0.0.0.0
-curl http://127.0.0.1:8000/v1/models
+docker ps --format '{{.Names}} {{.Ports}}'   # no port for this one, and nothing on 0.0.0.0 anywhere
+curl --unix-socket ~/.cache/aie-local-llm-sockets/qwen3.5-9b/server.sock http://localhost/v1/models
 bash docker/stop.sh
 ```
 
-`qwen3.5-9b` (about 19 GB, downloaded on the first start) has its reasoning parser on and thinking off, so
-it answers directly ([Tutorial 1](docs/tutorial-1-run-a-local-llm.md) shows how to turn it on).
+`qwen3.5-9b` has its reasoning parser on and thinking off, so it answers directly ([Tutorial 1](docs/tutorial-1-run-a-local-llm.md) shows how to turn it on).
 
 Each script accepts the launcher's options and environment variables for its model: for vLLM, `VLLM_MODEL`,
 `VLLM_PORT`, `VLLM_MAX_MODEL_LEN`, `VLLM_GPU_MEMORY_UTILIZATION`, `VLLM_IMAGE` and `VLLM_EXTRA_ARGS`; the
@@ -145,6 +146,21 @@ and are started by name; see [Larger chat models](docs/large-chat-model.md).
 Every image is pinned to an exact tag and digest in `config/models.yaml`, so measurements are
 reproducible; override the `*_IMAGE` variable to try another build.
 
+### Servers without a network
+
+`qwen3.5-9b` (`unix_socket: true` in `config/models.yaml`, a setting for vLLM entries) starts with
+`--network none` and listens on a Unix socket in `~/.cache/aie-local-llm-sockets/qwen3.5-9b/`
+(`socket_dir`), a directory only your user can enter. Nothing of the server is reachable over TCP, not even
+the ports the engine opens for itself. In return:
+
+- **The gateway is the way to it**, and has to run as the same user. For a client that needs a port (the
+  benchmarks), `up qwen3.5-9b --tcp` or `bash docker/vllm/run.sh --tcp` publishes `127.0.0.1:8000` as other
+  models do, and the server then has a network. `--port` and `VLLM_PORT` do the same.
+- **Its weights must be downloaded first**; `up` refuses otherwise, and prints the command.
+- **The server fetches nothing**, so a request that names an image by web address fails. Send the image in
+  the request, as a `data:` URL.
+- Another checkpoint that is not in the catalogue (`--model`) starts on a port.
+
 ### Using Docker directly
 
 `--dry-run` prints the `docker run` command for a model without starting it (the memory check goes to
@@ -157,6 +173,8 @@ uv run python -m app.aux_models up qwen3.5-9b --dry-run
 The command does only the start. It skips the memory check, the queue and the preparation that `up` does:
 pulling the image, generating the reranker's chat template, and downloading the parser's draft model or the
 extra files some models need. So start such a model with `up` once before running its command by hand.
+For a model on a Unix socket it also does not make the socket's directory, or remove the socket a stopped
+server left: `install -d -m 700 DIR && rm -f DIR/server.sock`, with `DIR` as in the command's `-v`.
 Before running it:
 
 ```bash
@@ -214,7 +232,8 @@ has its own tutorial with a worked request/response:
 
 ### Running engines safely
 
-- Every container publishes its port on `127.0.0.1` only, and `up` stops one that is published more widely.
+- A container either publishes its port on `127.0.0.1` only or has no network at all, and `up` stops one
+  that is otherwise.
   After starting anything by hand, check `docker ps --format '{{.Names}} {{.Ports}}'` for `0.0.0.0` or
   `[::]`.
 - `HF_TOKEN` is passed to containers by name (`-e HF_TOKEN`), so its value does not appear in the
@@ -277,7 +296,7 @@ does not start one for you. Start the engine first and wait for it to answer (`w
 and prints the load time), or every test in `run` fails with `"error": "Connection error."`:
 
 ```bash
-bash docker/vllm/run.sh
+bash docker/vllm/run.sh --tcp   # the benchmark needs a port
 uv run python bench/serve_bench.py wait --base-url http://127.0.0.1:8000/v1
 
 uv run python bench/serve_bench.py run --base-url http://127.0.0.1:8000/v1 \

@@ -1,7 +1,9 @@
 """Start, watch and stop the model containers.
 
 Every container started here carries labels, ``aie-local-llm.name`` among them, with the memory it
-was planned with. Ports are published on 127.0.0.1 only, and ``HF_TOKEN`` is passed by name.
+was planned with. A server either publishes its port on 127.0.0.1 only, or has no network at all and
+listens on a Unix socket in a directory of its own. ``HF_TOKEN`` is passed by name, and only to
+containers that have a network.
 
 Before a start the launcher checks that the model fits, and only one model loads at a time.
 """
@@ -28,6 +30,7 @@ import httpx
 from app.aux_models.config import Server, flag_args
 from app.aux_models.memory import Account, HostMemory, Need, Row, container_usage, read_memory
 from app.aux_models.queue import Queue, Ticket
+from app.core import unix_sockets
 from app.core.config import REPO_ROOT
 from bench.aux_identity import gpu_memory_mib
 from bench.serve_bench import wait_ready
@@ -37,6 +40,7 @@ NAME_LABEL = f"{LABEL}.name"
 MODEL_LABEL = f"{LABEL}.model"
 ROLE_LABEL = f"{LABEL}.role"
 PORT_LABEL = f"{LABEL}.port"
+SOCKET_LABEL = f"{LABEL}.socket"
 GPU_LABEL = f"{LABEL}.gpu-gib"
 HOST_LABEL = f"{LABEL}.host-gib"
 # Set on containers a program started on its own, so that only those are ever stopped by it.
@@ -46,6 +50,11 @@ RUNTIME_LABEL = f"{LABEL}.runtime"
 TEMPLATE_DIR = REPO_ROOT / "docker/nemotron-rerank/.generated"
 # Where each runtime listens inside its container.
 _INSIDE_PORT = {"vllm": 8000, "sglang": 30000, "llamacpp": 8080}
+# Where a server with a socket finds its directory inside the container.
+_SOCKET_INSIDE = "/run/aie"
+_SOCKET_NAME = "server.sock"
+# The longest path a Unix socket can have, in bytes.
+_SOCKET_PATH_MAX = 107
 # How much of a failed server's log is read, and how much of one of its lines is reported.
 _LOG_BYTES = 200_000
 _LINE_CHARS = 500
@@ -139,11 +148,21 @@ def _fraction(gib: float, of: float) -> str:
     return f"{math.ceil(gib / of * 10_000) / 10_000:g}"
 
 
-def healthy(port: int) -> bool:
+def healthy(at: int | str) -> bool:
+    """Whether the server on this port, or on the socket at this path, answers."""
     try:
-        return httpx.get(f"http://127.0.0.1:{port}/health", timeout=2).status_code == 200
+        if isinstance(at, str):
+            with httpx.Client(transport=httpx.HTTPTransport(uds=at), timeout=2) as client:
+                return client.get("http://localhost/health").status_code == 200
+        return httpx.get(f"http://127.0.0.1:{at}/health", timeout=2).status_code == 200
     except httpx.HTTPError:
         return False
+
+
+def wait_for_server(base_url: str, started_at: float, timeout_s: float, interval_s: float) -> float:
+    """``wait_ready``, which can also reach a server on a Unix socket."""
+    with httpx.Client(mounts=unix_sockets.mounts()) as client:
+        return wait_ready(base_url, started_at, timeout_s, interval_s, get=client.get)
 
 
 @dataclass
@@ -160,6 +179,15 @@ class Container:
     ports: str
     started_by: str = ""
     runtime: str = ""
+    socket: str = ""
+    """The path of its socket on this machine; empty for a server on a port."""
+
+    @property
+    def at(self) -> int | str | None:
+        """Its socket's path, or else its port."""
+        if self.socket:
+            return self.socket
+        return int(self.port) if self.port.isdecimal() else None
 
 
 def _gib(text: str) -> float:
@@ -184,17 +212,18 @@ class Launcher:
         home: Path | None = None,
         template_dir: Path = TEMPLATE_DIR,
         in_use: Callable[[int], bool] = port_in_use,
-        ready: Callable[..., float] = wait_ready,
+        ready: Callable[..., float] = wait_for_server,
         echo: Callable[[str], None] = print,
         memory: Callable[[], HostMemory] = read_memory,
         usage: Callable[[str], tuple[float | None, float | None]] = container_usage,
-        alive: Callable[[int], bool] = healthy,
+        alive: Callable[[int | str], bool] = healthy,
         download: Callable[[str], bytes] = fetch,
         sleep: Callable[[float], None] = time.sleep,
         follow: Callable[[str], Log] = follow_log,
         clock: Callable[[], float] = time.monotonic,
         offline: bool = False,
         started_by: str | None = None,
+        socket_dir: str = "~/.cache/aie-local-llm-sockets",
     ) -> None:
         """With ``offline``, nothing is pulled or downloaded: a model whose image or files are
         not on this machine is not started, and its server runs without access to Hugging Face.
@@ -202,6 +231,7 @@ class Launcher:
         self.home = home or Path.home()
         self.cache_dir = self._expand(cache_dir) if cache_dir else None
         self.hf_cache = self.home / ".cache/huggingface"
+        self.socket_dir = self._expand(socket_dir)
         self.template_dir = template_dir
         self.reserve_gib = reserve_gib
         self.queue = Queue((self.cache_dir or self.home / ".cache/aie-local-llm") / "queue")
@@ -233,8 +263,11 @@ class Launcher:
     # Building the command
     # ------------------------------------------------------------------------------------------
 
-    def _as_user(self) -> list[str]:
-        """Options for a container that writes to the host's caches as the calling user."""
+    def _as_user(self, *, token: bool = True) -> list[str]:
+        """Options for a container that writes to the host's caches as the calling user.
+
+        Without ``token``, for a container that could not use it.
+        """
         return [
             "--user",
             f"{os.getuid()}:{os.getgid()}",
@@ -244,8 +277,7 @@ class Launcher:
             "HF_HOME=/hf-cache",
             "-v",
             f"{self.hf_cache}:/hf-cache",
-            "-e",
-            "HF_TOKEN",
+            *(["-e", "HF_TOKEN"] if token else []),
         ]
 
     def template_name(self, server: Server) -> str:
@@ -286,10 +318,12 @@ class Launcher:
             MODEL_LABEL: server.served_model,
             ROLE_LABEL: server.role,
             RUNTIME_LABEL: server.runtime,
-            PORT_LABEL: server.port,
+            PORT_LABEL: "" if server.unix_socket else server.port,
             GPU_LABEL: f"{server.gpu_gib:g}",
             HOST_LABEL: f"{server.host_gib:g}",
         }
+        if server.unix_socket:
+            labels[SOCKET_LABEL] = str(self.socket_path(server))
         if self.started_by:
             labels[STARTED_LABEL] = self.started_by
         return [arg for key, value in labels.items() for arg in ("--label", f"{key}={value}")]
@@ -305,12 +339,21 @@ class Launcher:
             )
         return found[0]
 
+    def socket_path(self, server: Server) -> Path:
+        return self.socket_dir / server.name / _SOCKET_NAME
+
+    def _where(self, server: Server) -> int | str:
+        return str(self.socket_path(server)) if server.unix_socket else server.port
+
     def command(self, server: Server) -> list[str]:
         """The ``docker run`` arguments for this server."""
         server = self.sized(server)
         head = ["run", "-d", "--rm", "--name", server.container, *self._labels(server)]
         head += ["--gpus", "all", *(["--pull", "never"] if self.offline else [])]
-        publish = ["-p", f"127.0.0.1:{server.port}:{_INSIDE_PORT[server.runtime]}"]
+        if server.unix_socket:
+            publish = ["--network", "none"]
+        else:
+            publish = ["-p", f"127.0.0.1:{server.port}:{_INSIDE_PORT[server.runtime]}"]
         if server.runtime == "llamacpp":
             return [*head, *publish, *self._llamacpp(server)]
 
@@ -319,6 +362,11 @@ class Launcher:
             mounts += ["-v", f"{self.cache_dir}:/tmp/.cache"]
         if server.chat_template:
             mounts += ["-v", f"{self.template_dir}:/templates:ro"]
+        listen: list[str] = []
+        if server.unix_socket:
+            mounts += ["-v", f"{self.socket_path(server).parent}:{_SOCKET_INSIDE}"]
+            listen = ["--uds", f"{_SOCKET_INSIDE}/{_SOCKET_NAME}"]
+        offline = server.skip_files or server.unix_socket or self.offline
         options = [
             *head,
             "--ipc=host",
@@ -326,14 +374,14 @@ class Launcher:
             "-e",
             f"USER={getpass.getuser()}",
             *[arg for key, value in server.env.items() for arg in ("-e", f"{key}={value}")],
-            *(["-e", "HF_HUB_OFFLINE=1"] if server.skip_files or self.offline else []),
-            *self._as_user(),
+            *(["-e", "HF_HUB_OFFLINE=1"] if offline else []),
+            *self._as_user(token=not server.unix_socket),
             *mounts,
         ]
         if server.entrypoint:
             options += ["--entrypoint", server.entrypoint]
         build = self._sglang if server.runtime == "sglang" else self._vllm
-        return [*options, server.image, *build(server), *server.extra_args]
+        return [*options, server.image, *build(server), *server.extra_args, *listen]
 
     def _vllm(self, server: Server) -> list[str]:
         flags = ["--served-model-name", server.model]
@@ -547,6 +595,11 @@ class Launcher:
         cached = self.hf_cache / "hub" / f"models--{base.replace('/', '--')}" / "snapshots"
         return bool(base) and any(self._complete(s) for s in cached.glob("*"))
 
+    def _weights_cached(self, server: Server) -> bool:
+        revision = self._cached_revision(server)
+        repo = self.hf_cache / "hub" / f"models--{server.model.replace('/', '--')}"
+        return bool(revision) and self._complete(repo / "snapshots" / str(revision))
+
     def missing(self, server: Server) -> str | None:
         """What a start would have to pull or download first; ``None`` if nothing."""
         if self._run(["docker", "image", "inspect", server.image], show=False).returncode != 0:
@@ -557,9 +610,7 @@ class Launcher:
             except LauncherError:
                 return "its model file is not in the cache"
             return None
-        revision = self._cached_revision(server)
-        repo = self.hf_cache / "hub" / f"models--{server.model.replace('/', '--')}"
-        if not revision or not self._complete(repo / "snapshots" / revision):
+        if not self._weights_cached(server):
             return "its weights are not all in the cache"
         if server.draft_tokens and not self._draft_cached(server):
             return "its draft model is not in the cache"
@@ -589,6 +640,13 @@ class Launcher:
             self._prepare_draft(server)
         self._prepare_files(server)
         self._prepare_model(server)
+        if server.unix_socket and not self._weights_cached(server):
+            revision = f" --revision {server.revision}" if server.revision else ""
+            raise LauncherError(
+                f"{server.name}: its weights are not all in the cache, and it runs without a "
+                "network. Download them first:\n  uvx --from 'huggingface_hub[cli]' hf download "
+                f"{server.model}{revision}"
+            )
 
     # ------------------------------------------------------------------------------------------
     # What is running, and what fits
@@ -605,6 +663,7 @@ class Launcher:
             f'{{{{.Label "{STARTED_LABEL}"}}}}',
             f'{{{{.Label "{RUNTIME_LABEL}"}}}}',
         ]
+        fields.append(f'{{{{.Label "{SOCKET_LABEL}"}}}}')
         filters = ["--filter", f"label={NAME_LABEL}"]
         out = self._docker("ps", "-a", *filters, "--format", "\t".join(fields))
         found = [Container(*line.split("\t")) for line in out.splitlines() if line]
@@ -612,7 +671,8 @@ class Launcher:
 
     def state(self, container: Container) -> str:
         """``running`` once the server answers, ``loading`` until then."""
-        answers = container.port.isdecimal() and self._alive(int(container.port))
+        at = container.at
+        answers = at is not None and self._alive(at)
         return "running" if answers else "loading"
 
     def queued(self) -> set[str]:
@@ -675,7 +735,7 @@ class Launcher:
             raise LauncherError(
                 f"{server.container} already exists; stop it first (down, or bash docker/stop.sh)"
             )
-        if self._in_use(server.port):
+        if not server.unix_socket and self._in_use(server.port):
             raise LauncherError(
                 f"port {server.port} is in use; stop what holds it (status) or pass --port"
             )
@@ -719,7 +779,7 @@ class Launcher:
                     self._refuse_unless_fits(self.account(before=ticket.number), [server])
                 self._start(server)
                 if wait:
-                    self.wait(server.container, server.port, timeout_s)
+                    self.wait(server.container, self._where(server), timeout_s)
                 self.queue.leave(ticket)
         finally:
             for ticket in tickets:
@@ -748,6 +808,9 @@ class Launcher:
 
     def _start(self, server: Server) -> None:
         self._refuse_if_taken(server)  # again: the wait may have been long
+        if server.unix_socket:
+            self._start_on_socket(server)
+            return
         self._docker(*self.command(server))
 
         published = self._docker("port", server.container).split()
@@ -757,16 +820,46 @@ class Launcher:
             raise LauncherError(f"stopped {server.container}: published beyond loopback: {hosts}")
         self.echo(f"Started {server.container} on 127.0.0.1:{server.port} ({server.served_model})")
 
-    def wait(self, name: str, port: int, timeout_s: float = 600, interval_s: float = 5) -> float:
-        """Return once the server answers; report the log if the container exits first."""
+    def _start_on_socket(self, server: Server) -> None:
+        path = self.socket_path(server)
+        if len(os.fsencode(path)) > _SOCKET_PATH_MAX:
+            raise LauncherError(
+                f"{path} is too long for a socket; set a shorter socket_dir in config/models.yaml"
+            )
+        # Docker would create a missing directory as root, and others must not reach the socket.
+        for directory in (self.socket_dir, path.parent):
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            directory.chmod(0o700)
+        path.unlink(missing_ok=True)  # a stopped server leaves it, and vLLM will not replace it
+        self._docker(*self.command(server))
+
+        network = self._docker(
+            "inspect", "-f", "{{.HostConfig.NetworkMode}}", server.container
+        ).strip()
+        if network != "none":
+            self._docker("stop", server.container)
+            raise LauncherError(f"stopped {server.container}: it has a network ({network})")
+        self.echo(
+            f"Started {server.container} without a network, on {path} ({server.served_model})"
+        )
+
+    def wait(
+        self, name: str, at: int | str, timeout_s: float = 600, interval_s: float = 5
+    ) -> float:
+        """Return once the server answers; report the log if the container exits first.
+
+        ``at`` is its port, or the path of its socket.
+        """
+        if isinstance(at, str):
+            url = unix_sockets.url_for(name, at)
+        else:
+            url = f"http://127.0.0.1:{at}/v1"
         started = time.time()
         log = self._follow(name)
         try:
             while True:
                 try:
-                    seconds = self._ready(
-                        f"http://127.0.0.1:{port}/v1", started, interval_s, min(2.0, interval_s)
-                    )
+                    seconds = self._ready(url, started, interval_s, min(2.0, interval_s))
                 except (TimeoutError, httpx.HTTPError):
                     pass
                 else:
@@ -802,7 +895,7 @@ class Launcher:
             return ["No model containers are running."]
         rows = [("model", "role", "serves", "address", "state", "GPU memory")]
         for c in running:
-            address = c.ports.split("->")[0] or "-"
+            address = "Unix socket" if c.socket else c.ports.split("->")[0] or "-"
             state = c.state
             if state == "running":
                 state = "ready" if self.state(c) == "running" else "loading"

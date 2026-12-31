@@ -1,6 +1,7 @@
 #!/bin/bash
-# Start the default chat model on vLLM, on 127.0.0.1:8000. A wrapper around the launcher, which checks
-# that the model fits in memory and returns once it answers. Models are in config/models.yaml.
+# Start the default chat model on vLLM. A wrapper around the launcher, which checks that the model fits in
+# memory and returns once it answers. Models are in config/models.yaml. The default has no network and
+# listens on a Unix socket: call it through the gateway, or pass --tcp for 127.0.0.1:8000.
 #
 # VLLM_MODEL picks another model (one that is not in the file also needs VLLM_GPU_MEMORY_UTILIZATION or
 # --memory GIB). VLLM_PORT, VLLM_MAX_MODEL_LEN, VLLM_GPU_MEMORY_UTILIZATION, VLLM_IMAGE and VLLM_EXTRA_ARGS

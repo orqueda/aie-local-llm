@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated, Any, Literal, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -130,6 +131,8 @@ class ModelEntry(_Strict):
     command: list[str] = Field(default_factory=list)
     """Arguments between the image and the model."""
     gguf: str | None = None
+    unix_socket: bool = False
+    """The server listens on a Unix socket and has no network, so it can download nothing."""
     flags: dict[str, FlagValue] = Field(default_factory=dict)
     text_only_flags: dict[str, FlagValue] | None = None
     env: dict[str, str] = Field(default_factory=dict)
@@ -181,6 +184,8 @@ class ModelEntry(_Strict):
             raise ValueError(f"missing: {', '.join(missing)}")
         if "@sha256:" not in str(self.image):
             raise ValueError(f"image must be pinned by digest: {self.image}")
+        if self.unix_socket and self.runtime != "vllm":
+            raise ValueError("unix_socket is for vLLM servers")
         if (self.runtime == "llamacpp") != bool(self.gguf):
             raise ValueError("a llama.cpp entry, and no other, names a gguf file")
         return self
@@ -196,6 +201,9 @@ def merge(template: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
 
 class Catalogue(_Strict):
     cache_dir: str | None = None
+    socket_dir: str = "~/.cache/aie-local-llm-sockets"
+    """One directory per model on a Unix socket. Not inside ``cache_dir``, which every model
+    container can write to."""
     memory: Reserve
     gateway: Gateway = Field(default_factory=Gateway)
     aliases: dict[str, Alias] = Field(default_factory=dict)
@@ -229,6 +237,12 @@ class Catalogue(_Strict):
             ports[entry.port] = name
         if self.gateway.port in ports:
             raise ValueError(f"{ports[self.gateway.port]} uses the gateway's port")
+        return self
+
+    @model_validator(mode="after")
+    def _sockets_apart(self) -> Self:
+        if self.cache_dir and Path(self.socket_dir).is_relative_to(self.cache_dir):
+            raise ValueError("socket_dir must be outside cache_dir")
         return self
 
     @model_validator(mode="after")

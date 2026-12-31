@@ -123,7 +123,7 @@ class FakeLauncher:
             self._on_down(name)
         return list(names)
 
-    def wait(self, name: str, port: int, timeout_s: float) -> float:
+    def wait(self, name: str, at: int | str, timeout_s: float) -> float:
         self.waits.append(name)
         self.loading.clear()
         return 1.0

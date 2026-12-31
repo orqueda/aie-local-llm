@@ -206,6 +206,6 @@ class Access:
         key = find(keys, token) if kind.lower() == "bearer" else None
         if key is None:
             return Refusal(401, "A valid API key is required.", "authentication_error")
-        if key.scope == "metrics" and path != "/metrics":
+        if key.scope == "metrics" and not (path == "/metrics" or path.startswith("/metrics/")):
             return Refusal(403, "This key only reads /metrics.", "permission_error")
         return Caller(key.scope, key.label)

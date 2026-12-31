@@ -35,6 +35,11 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--memory", type=float, help="GPU memory in GiB instead of the file's")
     up.add_argument("--max-model-len", type=int, help="longest request, in tokens")
     up.add_argument("--port", type=int, help="another port")
+    up.add_argument(
+        "--tcp",
+        action="store_true",
+        help="a loopback port for a model that would use a Unix socket; it then has a network",
+    )
     up.add_argument("--model", help="another checkpoint with this entry's kind of server")
     up.add_argument("--text-only", action="store_true", help="no image input (embed, rerank)")
     up.add_argument("--no-wait", action="store_true", help="return once the container starts")
@@ -66,7 +71,9 @@ def _servers(catalogue: Catalogue, args: argparse.Namespace) -> list[Server]:
     names = args.names or ([args.default] if args.default else [])
     if not names:
         raise ValueError("name a model; see list")
-    options = Options(args.port, args.memory, args.max_model_len, args.model, args.text_only)
+    options = Options(
+        args.port, args.memory, args.max_model_len, args.model, args.text_only, args.tcp
+    )
     single = (args.port, args.memory, args.max_model_len, args.model)
     if len(names) > 1 and any(v is not None for v in single):
         raise ValueError("--port, --memory, --max-model-len and --model take a single model")
@@ -128,7 +135,9 @@ def run(args: argparse.Namespace, catalogue: Catalogue, launcher: Launcher) -> N
         if not running:
             raise LauncherError("nothing to wait for; start it with up")
         for container in running:
-            launcher.wait(container.name, int(container.port), args.timeout)
+            if container.at is None:
+                raise LauncherError(f"{container.name} has neither a port nor a socket")
+            launcher.wait(container.name, container.at, args.timeout)
 
 
 def main(argv: list[str] | None = None, launcher: Launcher | None = None) -> int:
@@ -139,7 +148,12 @@ def main(argv: list[str] | None = None, launcher: Launcher | None = None) -> int
         run(
             args,
             catalogue,
-            launcher or Launcher(cache_dir, reserve_gib=catalogue.memory.reserve_gib),
+            launcher
+            or Launcher(
+                cache_dir,
+                reserve_gib=catalogue.memory.reserve_gib,
+                socket_dir=catalogue.socket_dir,
+            ),
         )
     except (LauncherError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

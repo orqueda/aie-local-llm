@@ -2,7 +2,7 @@
 # running shows as down. The ports are those of config/models.yaml (a unit test compares them); a
 # port changed by an environment variable needs changing here too.
 #
-# If the gateway has API keys, its job also needs one of them (docs/observability.md, "Metrics"):
+# If the gateway has API keys, the two jobs that call it also need one (docs/observability.md, "Metrics"):
 #   authorization: {credentials_file: /etc/prometheus/gateway.key}
 global:
   scrape_interval: 5s
@@ -13,10 +13,14 @@ scrape_configs:
     static_configs:
       - targets: ["127.0.0.1:9100"]
 
+  # A server on a Unix socket has no port: the gateway passes its metrics on.
+  - job_name: model-servers-via-gateway
+    static_configs:
+      - {targets: ["127.0.0.1:9100"], labels: {model: qwen3.5-9b, __metrics_path__: /metrics/qwen3.5-9b}}
+
   # llama.cpp is left out: its server exports metrics only when started with --metrics.
   - job_name: model-servers
     static_configs:
-      - {targets: ["127.0.0.1:8000"], labels: {model: qwen3.5-9b}}
       - {targets: ["127.0.0.1:8001"], labels: {model: qwen2.5-3b-lmcache}}
       - {targets: ["127.0.0.1:8003"], labels: {model: kev-4b}}
       - {targets: ["127.0.0.1:8004"], labels: {model: gemma-4-26b}}

@@ -17,6 +17,9 @@
 #   startup_gib  what a server takes before it measures the free memory (SGLang); part of host_gib
 # Figures marked "estimate" have not been measured at this size.
 #
+# "unix_socket: true" (vLLM only) gives the server no network at all: it listens on a socket that only your
+# user can open, and the gateway is the way to it. Its weights must be downloaded before it starts, and
+# "up --tcp" publishes its port instead.
 # A server run elsewhere takes "base_url" and no runtime: the gateway routes to it, the launcher ignores it.
 # Ports: gateway 9100; chat and decision 8000-8009; embedding, reranking and parsing 8010-8019;
 # SGLang chat 30000.
@@ -29,6 +32,9 @@
 
 # Compile and kernel-tuning caches, kept between starts. null turns this off.
 cache_dir: ~/.cache/aie-local-llm
+# One directory per model on a Unix socket (unix_socket below). Outside cache_dir, which model containers
+# can write to. A socket's whole path may be at most 107 bytes.
+socket_dir: ~/.cache/aie-local-llm-sockets
 
 memory:
   # Never planned for: the operating system, a desktop session, other programs.
@@ -208,7 +214,8 @@ models:
     description: Qwen3.5-9B, the default small chat model. Thinking off unless a request turns it on.
     model: Qwen/Qwen3.5-9B
     revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
-    port: 8000
+    port: 8000  # with "up --tcp"
+    unix_socket: true
     memory: {gpu_gib: 35, host_gib: 5}
     flags:
       --reasoning-parser: qwen3

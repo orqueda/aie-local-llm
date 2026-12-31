@@ -30,6 +30,7 @@ import statistics
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -645,13 +646,18 @@ def write_results(result: dict[str, Any], out_dir: Path) -> Path:
 
 
 def wait_ready(
-    base_url: str, started_at: float, timeout_s: float, interval_s: float = 2.0
+    base_url: str,
+    started_at: float,
+    timeout_s: float,
+    interval_s: float = 2.0,
+    *,
+    get: Callable[..., httpx.Response] | None = None,
 ) -> float:
     """Poll ``/models`` until it answers 200; return seconds since ``started_at``."""
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         try:
-            if httpx.get(f"{base_url}/models", timeout=5).status_code == 200:
+            if (get or httpx.get)(f"{base_url}/models", timeout=5).status_code == 200:
                 return time.time() - started_at
         except httpx.HTTPError:
             pass

@@ -122,10 +122,16 @@ so the dashboard shows running and waiting requests and KV cache use. A server t
 down. The ports in `docker/observability/prometheus.yml` are those of the catalogue: change both together,
 and also when an environment variable moves a port.
 
+A server on a [Unix socket](../README.md#servers-without-a-network) (`qwen3.5-9b`) has no port to scrape, so
+the gateway passes its metrics on at `/metrics/qwen3.5-9b` (job `model-servers-via-gateway`). They are there
+only while the gateway runs, and the job's address follows the gateway's. After changing
+`prometheus.yml`, restart Prometheus:
+`docker compose -f docker/observability/compose.yml restart prometheus`.
+
 With [keys](gateway.md#access) set, `/metrics` needs one too. Give Prometheus its own, which reads nothing else
 (`uv run python -m app.keys new prometheus --scope metrics`). Prometheus reads it from a file: put the value of
 `AIE_KEY_PROMETHEUS` alone in `docker/observability/gateway.key` (git ignores it), mount it into the Prometheus
-service at `/etc/prometheus/gateway.key`, and add to the `gateway` job below. The image runs as `nobody`, so the
+service at `/etc/prometheus/gateway.key`, and add to the `gateway` and `model-servers-via-gateway` jobs below. The image runs as `nobody`, so the
 file has to be readable by others; keep it under a directory that other users cannot enter.
 
 ```yaml

@@ -209,9 +209,9 @@ class Lifecycle:
                 if not loading:
                     await self._launch(name)
             if loading:  # started by hand, or before the gateway was restarted
-                await _off_loop(
-                    launcher.wait, loading[0].name, int(loading[0].port), _LOAD_TIMEOUT_S
-                )
+                at = loading[0].at
+                assert at is not None  # the launcher labels each container with one of the two
+                await _off_loop(launcher.wait, loading[0].name, at, _LOAD_TIMEOUT_S)
         except GatewayError:
             raise
         except Exception as exc:

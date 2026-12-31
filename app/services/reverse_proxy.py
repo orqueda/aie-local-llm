@@ -18,6 +18,7 @@ import anyio
 import httpx
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
+from app.core import unix_sockets
 from app.services.errors import (
     GatewayError,
     UpstreamFailed,
@@ -33,8 +34,10 @@ _EVENT_END = re.compile(rb"\r?\n\r?\n")
 
 
 def new_client(*, timeout_s: float, max_connections: int) -> httpx.AsyncClient:
+    limits = httpx.Limits(max_connections=max_connections)
     return httpx.AsyncClient(
-        limits=httpx.Limits(max_connections=max_connections),
+        limits=limits,
+        mounts=unix_sockets.async_mounts(limits),
         # Waiting for a free connection is not limited: requests queue here rather than fail.
         timeout=httpx.Timeout(timeout_s, connect=5.0, pool=None),
     )

@@ -128,7 +128,7 @@ class Servers:
         return self.requests[-1][1]
 
     def handle(self, request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
+        body = json.loads(request.content) if request.content else {}
         url = str(request.url)
         self.requests.append((url, body))
         self.headers.append(request.headers)

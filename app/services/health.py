@@ -7,8 +7,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
+from app.core import unix_sockets
+
 # Building a client loads the TLS certificates, which costs far more CPU than a probe does.
-_CLIENT = httpx.Client(timeout=1)
+_CLIENT = httpx.Client(timeout=1, mounts=unix_sockets.mounts())
 
 
 def answers(url: str) -> bool:
