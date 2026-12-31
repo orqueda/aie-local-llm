@@ -14,6 +14,7 @@ from app.api.middleware import GatewayMiddleware
 from app.aux_models.launcher import Launcher
 from app.core.catalogue import get_catalogue
 from app.core.config import REPO_ROOT
+from app.services.auth import Access
 from app.services.host_metrics import MemoryMetrics
 from app.services.lifecycle import STARTED_BY, Lifecycle
 from app.services.reverse_proxy import Proxy, new_client
@@ -40,6 +41,13 @@ def _lifecycle() -> Lifecycle:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_catalogue().gateway
+    access = Access.from_settings(settings)
+    if not access.check_start(settings.host):  # raises if it must not run without a key
+        logger.warning(
+            "No API key is configured: any program on this machine can use the gateway and stop "
+            "models. Create one with: uv run python -m app.keys new NAME"
+        )
+    app.state.access = access
     app.state.lifecycle = _lifecycle()
     async with new_client(
         timeout_s=settings.timeout_seconds, max_connections=settings.max_connections
@@ -76,6 +84,8 @@ app = FastAPI(
 
 # Replaced at startup with one that reads the environment; this one exports nothing.
 app.state.telemetry = Telemetry()
+# Replaced at startup with the settings of the catalogue.
+app.state.access = Access()
 # Replaced at startup; this one starts no model.
 app.state.lifecycle = Lifecycle()
 app.add_middleware(GatewayMiddleware)

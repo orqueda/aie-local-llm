@@ -243,8 +243,16 @@ curl -X POST http://127.0.0.1:9100/v1/chat/completions \
 
 A model that is in the catalogue but not running gets a 503 that names the command to start it, or is
 [started on request](docs/gateway.md#starting-on-request) if its entry allows that.
-[The gateway](docs/gateway.md) lists every endpoint, the aliases, errors and the optional API key. To route
-to a server run elsewhere, add an entry with `base_url` and no runtime.
+[The gateway](docs/gateway.md) lists every endpoint, the aliases and errors. To route to a server run elsewhere,
+add an entry with `base_url` and no runtime.
+
+Set an API key if anything else runs on the machine; without one the gateway is open to every local program:
+
+```bash
+uv run python -m app.keys new NAME     # written to .env, not printed; --scope admin may also stop models
+```
+
+See [Access](docs/gateway.md#access) for scopes and the checks on browser requests.
 
 ## Running the UI
 

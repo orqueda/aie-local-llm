@@ -12,10 +12,12 @@ from fastapi.testclient import TestClient
 from app.api.deps import get_lifecycle, get_proxy, get_registry
 from app.core.catalogue import Catalogue
 from app.main import app
+from app.services.auth import digest
 from app.services.health import Prober
 from app.services.lifecycle import Lifecycle
 from app.services.registry import Registrations, Registry
 from app.services.reverse_proxy import Proxy
+from tests.conftest import BASE_URL
 from tests.fake_launcher import FakeLauncher, entry
 
 
@@ -124,7 +126,7 @@ def setup() -> Iterator[Setup]:
 
 @pytest.fixture
 def client(setup: Setup) -> TestClient:
-    return TestClient(app)
+    return TestClient(app, base_url=BASE_URL)
 
 
 def chat(model: str, **extra: Any) -> dict[str, Any]:
@@ -172,7 +174,7 @@ def test_ten_concurrent_requests_make_one_start(setup: Setup) -> None:
 
     async def run() -> list[httpx.Response]:
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://gateway.test") as http:
+        async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as http:
             requests = [
                 asyncio.create_task(
                     http.post(
@@ -328,3 +330,24 @@ def test_a_stop_needs_the_key_when_one_is_set(
     by_hand(setup, "hand")
     assert client.post("/v1/model/stop", json={"model": "hand"}).status_code == 401
     assert setup.launcher.downs == []
+
+
+def test_only_an_admin_key_stops_a_model(
+    client: TestClient, setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hashes = f"user:{digest('infer-key')},ops:{digest('admin-key')}:admin"
+    monkeypatch.setenv("AIE_INFERENCE_KEY_HASHES", hashes)
+    by_hand(setup, "hand")
+    for path in ("/v1/model/stop", "/model/stop"):
+        refused = client.post(
+            path, json={"model": "hand"}, headers={"Authorization": "Bearer infer-key"}
+        )
+        assert refused.status_code == 403
+        assert refused.json()["error"]["type"] == "permission_error"
+    assert setup.launcher.downs == []
+
+    stopped = client.post(
+        "/v1/model/stop", json={"model": "hand"}, headers={"Authorization": "Bearer admin-key"}
+    )
+    assert stopped.status_code == 200
+    assert stopped.json()["stopped"] == ["hand"]

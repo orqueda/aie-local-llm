@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends
 from fastapi.concurrency import run_in_threadpool
 
-from app.api.deps import get_lifecycle, get_registry
+from app.api.deps import get_lifecycle, get_registry, require_admin
 from app.schemas.discovery import (
     ModelDetail,
     ModelInfoResponse,
@@ -56,7 +56,7 @@ def model_info(registry: Registry = Depends(get_registry)) -> ModelInfoResponse:
     )
 
 
-@router.post("/model/stop", response_model=StopResponse)
+@router.post("/model/stop", response_model=StopResponse, dependencies=[Depends(require_admin)])
 async def stop_model(
     payload: StopRequest,
     registry: Registry = Depends(get_registry),

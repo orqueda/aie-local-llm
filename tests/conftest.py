@@ -18,13 +18,18 @@ from app.services.registry import Registrations, Registry
 from app.services.reverse_proxy import Proxy
 from tests.fake_launcher import container
 
-for _key in ("OPENAI_API_KEY", "VLLM_API_KEY", "AIE_LOCAL_LLM_API_KEY", "GATEWAY_API_KEY"):
+for _key in ("OPENAI_API_KEY", "VLLM_API_KEY", "AIE_LOCAL_LLM_API_KEY"):
     os.environ.pop(_key, None)
+# Set to nothing rather than removed, so that the gateway does not fill them from a .env file.
+for _key in ("GATEWAY_API_KEY", "AIE_INFERENCE_KEY_HASHES"):
+    os.environ[_key] = ""
 # Tests export no traces, whatever the environment asks for.
 for _key in [k for k in os.environ if k.startswith("OTEL_") or k == "GATEWAY_TRACE_CONTENT"]:
     del os.environ[_key]
 
 _IMAGE = "example/server@sha256:" + "0" * 64
+# A name the gateway answers to.
+BASE_URL = "http://127.0.0.1:9100"
 
 
 def _remote(role: str, kind: str, name: str, **extra: Any) -> dict[str, Any]:
@@ -216,6 +221,6 @@ def client(registry: Registry, servers: Servers) -> Iterator[TestClient]:
     }
     app.dependency_overrides.update(overrides)
     try:
-        yield TestClient(app)
+        yield TestClient(app, base_url=BASE_URL)
     finally:
         app.dependency_overrides.clear()

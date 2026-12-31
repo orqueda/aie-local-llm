@@ -2,7 +2,7 @@
 # running shows as down. The ports are those of config/models.yaml (a unit test compares them); a
 # port changed by an environment variable needs changing here too.
 #
-# If GATEWAY_API_KEY is set, the gateway's job also needs:
+# If the gateway has API keys, its job also needs one of them (docs/observability.md, "Metrics"):
 #   authorization: {credentials_file: /etc/prometheus/gateway.key}
 global:
   scrape_interval: 5s

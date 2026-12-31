@@ -117,8 +117,11 @@ so the dashboard shows running and waiting requests and KV cache use. A server t
 down. The ports in `docker/observability/prometheus.yml` are those of the catalogue: change both together,
 and also when an environment variable moves a port.
 
-With `GATEWAY_API_KEY` set, `/metrics` needs it too. Put the key in a file that is not committed, mount it
-into the Prometheus service, and add to the `gateway` job:
+With [keys](gateway.md#access) set, `/metrics` needs one too. Give Prometheus its own, which reads nothing else
+(`uv run python -m app.keys new prometheus --scope metrics`). Prometheus reads it from a file: put the value of
+`AIE_KEY_PROMETHEUS` alone in `docker/observability/gateway.key` (git ignores it), mount it into the Prometheus
+service at `/etc/prometheus/gateway.key`, and add to the `gateway` job below. The image runs as `nobody`, so the
+file has to be readable by others; keep it under a directory that other users cannot enter.
 
 ```yaml
 authorization:

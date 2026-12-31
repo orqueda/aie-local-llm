@@ -1,7 +1,5 @@
-"""The optional API key, the headers that say what served a request, and its telemetry."""
+"""Who is let in, the headers that say what served a request, and its telemetry."""
 
-import hmac
-import os
 import re
 import time
 import uuid
@@ -11,18 +9,9 @@ from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api.errors import error_response
+from app.services.auth import Refusal
 
-# Answered without a key, so that a supervisor can check the process.
-OPEN_PATHS = ("/health/liveliness", "/health/readiness")
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
-
-
-def _allowed(path: str, authorization: str) -> bool:
-    key = os.environ.get("GATEWAY_API_KEY")
-    if not key or path in OPEN_PATHS:
-        return True
-    scheme, _, token = authorization.partition(" ")
-    return scheme.lower() == "bearer" and hmac.compare_digest(token.encode(), key.encode())
 
 
 class GatewayMiddleware:
@@ -64,12 +53,22 @@ class GatewayMiddleware:
                 ended = time.monotonic()
 
         try:
-            if not _allowed(scope["path"], headers.get("authorization", "")):
-                refusal = error_response(
-                    401, "A valid API key is required.", "authentication_error"
-                )
+            server = scope.get("server")
+            # Before the body is read: a refused upload is never taken in.
+            verdict = scope["app"].state.access.admit(
+                # As the routes see it, below a root path if the server was given one.
+                path=scope["path"].removeprefix(scope.get("root_path", "")),
+                scheme=scope.get("scheme", "http"),
+                server=server[0] if server else None,
+                host=headers.get("host", ""),
+                origin=headers.get("origin"),
+                authorization=headers.get("authorization", ""),
+            )
+            if isinstance(verdict, Refusal):
+                refusal = error_response(verdict.status, verdict.message, verdict.type)
                 await refusal(scope, receive, annotate)
                 return
+            state["key_scope"] = verdict
             await self.app(scope, receive, annotate)
         except ClientDisconnect:
             raise  # not a failure of the gateway or the model

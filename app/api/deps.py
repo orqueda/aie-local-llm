@@ -3,6 +3,7 @@ from functools import lru_cache
 from fastapi import Request
 
 from app.core.catalogue import Gateway, get_catalogue
+from app.services.errors import Forbidden
 from app.services.lifecycle import Lifecycle
 from app.services.registry import Registry
 from app.services.reverse_proxy import Proxy
@@ -26,3 +27,9 @@ def get_lifecycle(request: Request) -> Lifecycle:
 
 def get_settings() -> Gateway:
     return get_catalogue().gateway
+
+
+def require_admin(request: Request) -> None:
+    """For routes that change what is running. The middleware says what the request's key allows."""
+    if getattr(request.state, "key_scope", None) != "admin":
+        raise Forbidden("This needs a key with the admin scope.")

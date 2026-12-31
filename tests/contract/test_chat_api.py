@@ -5,7 +5,7 @@ import openai
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.conftest import USAGE, Servers, Stream, sse
+from tests.conftest import BASE_URL, USAGE, Servers, Stream, sse
 
 MESSAGES = [{"role": "user", "content": "hi"}]
 
@@ -182,7 +182,7 @@ def test_paths_without_v1(client: TestClient) -> None:
 
 
 def test_an_openai_sdk_client_chats_and_embeds(client: TestClient) -> None:
-    sdk = openai.OpenAI(base_url="http://testserver/v1", api_key="unused", http_client=client)
+    sdk = openai.OpenAI(base_url=f"{BASE_URL}/v1", api_key="unused", http_client=client)
 
     answer = sdk.chat.completions.create(model="chat-main", messages=[*MESSAGES])  # type: ignore[list-item]
     assert answer.choices[0].message.content == "hello back"

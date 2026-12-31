@@ -45,6 +45,10 @@ gateway:
   auto_start: false
   idle_eviction_seconds: 900  # unused this long before it may be stopped to make room
   startup_timeout_seconds: 600
+  # Who may call it (docs/gateway.md, "Access"). Keys are in .env: uv run python -m app.keys new NAME
+  require_auth: false  # true: do not start without a key, even on a loopback address
+  allowed_hosts: [127.0.0.1, localhost, "::1"]
+  allowed_origins: []  # web origins, besides the gateway's own, that may send requests
 
 aliases:
   chat-main: {model: qwen3.5-9b}

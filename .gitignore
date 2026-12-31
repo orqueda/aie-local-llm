@@ -227,3 +227,6 @@ CLAUDE.local.md
 # Generated at runtime by docker/nemotron-rerank/run.sh; depends on the model's own tokenizer, not
 # source-controlled.
 docker/nemotron-rerank/.generated/
+
+# The key Prometheus sends to the gateway
+docker/observability/*.key

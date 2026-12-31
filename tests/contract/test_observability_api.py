@@ -16,8 +16,10 @@ from prometheus_client.parser import text_string_to_metric_families
 
 from app.api.middleware import GatewayMiddleware
 from app.main import app
+from app.services.auth import Access
 from app.services.host_metrics import MemoryMetrics, Sample
 from app.services.telemetry import Telemetry
+from tests.conftest import BASE_URL
 
 CHAT = {"model": "chat-main", "messages": [{"role": "user", "content": "private question"}]}
 PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n0000").decode()
@@ -314,8 +316,12 @@ def test_a_client_that_leaves_ends_its_span() -> None:
         "type": "http",
         "method": "POST",
         "path": "/v1/chat/completions",
-        "headers": [],
-        "app": type("App", (), {"state": type("State", (), {"telemetry": traced.telemetry})}),
+        "headers": [(b"host", b"127.0.0.1:9100")],
+        "app": type(
+            "App",
+            (),
+            {"state": type("State", (), {"telemetry": traced.telemetry, "access": Access()})},
+        ),
     }
     asyncio.run(GatewayMiddleware(cut_off)(scope, nothing, nothing))
 
@@ -334,7 +340,7 @@ def test_startup_reads_the_environment_and_leaves_the_frameworks_telemetry_off(
     unconfigured = app.state.telemetry
     provider = trace.get_tracer_provider()
 
-    with TestClient(app) as running:
+    with TestClient(app, base_url=BASE_URL) as running:
         assert app.state.telemetry is not unconfigured
         for _ in range(100):
             if sample(running, "host_memory_total_bytes"):

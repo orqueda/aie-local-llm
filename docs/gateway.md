@@ -60,7 +60,7 @@ Each is also served without `/v1`; `/metrics` and `/health` have no `/v1` form.
 | `POST /v1/parse`, `POST /v1/ocr` | parse | builds the parser's request from an image |
 | `GET /v1/models`, `GET /v1/models/{id}` | all | names, with `role` and `status` |
 | `GET /v1/model/info` | all | entry, model, runtime, status and planned memory |
-| `POST /v1/model/stop` | all | [stops](#stopping-a-model) the model's container |
+| `POST /v1/model/stop` | all | [stops](#stopping-a-model) the model's container (`admin` scope) |
 | `GET /health`, `/health/{role}` | all | the running models; a role with none is a 503 |
 | `GET /health/liveliness`, `/health/readiness` | - | the process answers; its configuration is loaded |
 | `GET /metrics` | - | Prometheus metrics (not under `/v1`) |
@@ -213,7 +213,8 @@ The answer is `{"model": "chat-main", "stopped": ["qwen3.5-9b"]}`, with an empty
 - **Requests it is answering fail**, as with `uv run python -m app.aux_models down NAME`.
 - A model the gateway is still starting answers 409: stop it once it is ready, or with `down`.
 - A server run elsewhere (`base_url`) is not stopped from here.
-- The body has to be sent as `Content-Type: application/json`, which a web page on another origin cannot do.
+- With keys set, it takes one with the `admin` scope.
+- The body has to be sent as `Content-Type: application/json`.
 
 The next request that asks starts the model again, and so does any request for it if `gateway.auto_start`
 is on.
@@ -239,8 +240,9 @@ Errors have the OpenAI shape, `{"error": {"message", "type", "param", "code"}}`:
 
 | Status | Meaning |
 |:--|:--|
-| 400 | a bad request, or a model that does not serve this endpoint |
+| 400 | a bad request, a model that does not serve this endpoint, or an unlisted `Host` |
 | 401 | a missing or wrong key |
+| 403 | the key lacks the scope, or an unlisted `Origin`: see [Access](#access) |
 | 404 | no such model |
 | 409 | `model_busy`: the model is being started or stopped |
 | 503 | the model is not there: see the codes below |
@@ -271,11 +273,49 @@ an OTLP endpoint is configured. Prompts and answers are left out of traces unles
 
 ## Access
 
-The gateway listens on `127.0.0.1` (`gateway.host`); keep it there on a shared network. To require a key,
-set `GATEWAY_API_KEY` in `.env` and send `Authorization: Bearer <key>`. It then protects every endpoint
-except the liveliness and readiness checks. The model servers' own ports have no key.
+The gateway listens on `127.0.0.1` (`gateway.host`); keep it there on a shared network. The model servers' own
+ports have no key: anything that can reach them can use a running model, whatever the gateway requires.
+
+### Keys
+
+```bash
+uv run python -m app.keys new ingest                    # use the models
+uv run python -m app.keys new ops --scope admin         # and stop them
+uv run python -m app.keys new prometheus --scope metrics
+```
+
+Each writes two lines to `.env`, readable by you only, and prints neither value: the key, as `AIE_KEY_<NAME>`
+(`AIE_KEY_INGEST`), and its SHA-256 digest in `AIE_INFERENCE_KEY_HASHES`, which is all the gateway reads.
+Restart the gateway, and send `Authorization: Bearer <key>`:
+
+```bash
+set -a; source .env; set +a
+curl http://127.0.0.1:9100/v1/models -H "Authorization: Bearer $AIE_KEY_INGEST"
+```
+
+| Scope | Allows |
+|:--|:--|
+| `infer` | every endpoint but `/model/stop` |
+| `admin` | every endpoint |
+| `metrics` | `/metrics` only |
+
+- Once any key is set, every request needs one, except `/health/liveliness` and `/health/readiness`. A missing
+  or wrong key is a 401, a key without the scope a 403.
+- `GATEWAY_API_KEY`, a plain key you choose, still works and has the `admin` scope. The [UI](../README.md#running-the-ui)
+  sends it, so set it too if you use the UI.
+- To withdraw a key, delete its entry from `AIE_INFERENCE_KEY_HASHES` and its `AIE_KEY_` line, and restart.
+- **Without a key** the gateway answers only connections to a loopback address, and it does not start on any
+  other address. `gateway.require_auth: true` makes it refuse to start without a key on loopback too.
 
 **Set a key if anything else runs on this machine.** Without one, any program here can make the gateway start
-models, since every model has `auto_start`, and stop any of them. A web page open in a browser here cannot send
-the JSON that stopping and most endpoints take, but it can post to the parse endpoint with `?auto_start=true`,
-and so start the parser.
+models, since every model has `auto_start`, and stop any of them.
+
+### Web pages
+
+So that a page open in a browser cannot use the gateway:
+
+- A request's `Host` must be `127.0.0.1`, `localhost`, `::1`, the address the gateway listens on, or a name in
+  `gateway.allowed_hosts`; anything else is a 400. Add a name here if clients reach the gateway by another,
+  for example through a proxy.
+- A request with an `Origin` header (a browser sends one when a page posts to another site) is a 403 unless the
+  origin is the gateway's own or in `gateway.allowed_origins`. The gateway sends no CORS headers.

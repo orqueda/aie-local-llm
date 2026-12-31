@@ -91,3 +91,10 @@ class UpstreamRejected(GatewayError):
 
 class UpstreamTimedOut(UpstreamFailed):
     """The server was reached and stayed silent: asking another would double the wait."""
+
+
+class Forbidden(GatewayError):
+    """The key is good but does not allow this."""
+
+    status_code = 403
+    type = "permission_error"

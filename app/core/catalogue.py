@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from functools import lru_cache
-from typing import Any, Literal, Self, get_args
+from typing import Annotated, Any, Literal, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -69,6 +69,14 @@ class Gateway(_Strict):
     """How long a model must be unused before it may be stopped to make room."""
     startup_timeout_seconds: float = Field(default=600, gt=0)
     """How long a request waits for its model to load."""
+    require_auth: bool = False
+    """Refuse to start without an API key, even on a loopback address."""
+    allowed_hosts: list[str] = Field(default_factory=lambda: ["127.0.0.1", "localhost", "::1"])
+    """Names a request's Host header may use, besides ``host``."""
+    allowed_origins: list[Annotated[str, Field(pattern=r"^https?://[^/\s]+$")]] = Field(
+        default_factory=list
+    )
+    """Web origins, besides the gateway's own, whose requests are accepted."""
 
 
 class Alias(_Strict):
