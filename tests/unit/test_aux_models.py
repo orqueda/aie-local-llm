@@ -604,12 +604,42 @@ def test_sglang_forced_into_too_little_memory_is_given_all_of_it(
 def test_llamacpp_command_reads_the_cached_file(docker: FakeDocker) -> None:
     found = service(make_launcher(docker), server("qwen3.8-27b-gguf"))
     command = found["command"]
-    assert found["ports"] == ["127.0.0.1:8002:8080"]
-    assert found["volumes"] == [f"{docker.home}/.cache/huggingface:/hf:ro"]
+    socket = socket_of(docker, "qwen3.8-27b-gguf")
+    assert found["volumes"] == [
+        f"{docker.home}/.cache/huggingface:/hf:ro",
+        f"{socket.parent}:/run/aie",
+    ]
     assert "HF_TOKEN" not in found["environment"]
     assert flag(command, "--model").startswith("/hf/hub/models--ggml-org--")
     assert flag(command, "--alias") == "ggml-org/Qwen3.8-27B-GGUF:Qwen3.8-27B-Q8_0"
     assert flag(command, "--ctx-size") == "8192" and flag(command, "--flash-attn") == "on"
+
+
+def test_llamacpp_on_a_socket_has_no_network_and_is_health_checked_there(
+    docker: FakeDocker,
+) -> None:
+    options = Options()
+    found = service(make_launcher(docker), server("qwen3.8-27b-gguf", options=options))
+
+    assert found["network_mode"] == "none" and "ports" not in found
+    assert found["command"][-2:] == ["--host", "/run/aie/server.sock"]
+    assert "--port" not in found["command"] and "0.0.0.0" not in found["command"]
+    check = found["healthcheck"]["test"]
+    assert check[check.index("--unix-socket") + 1] == "/run/aie/server.sock"
+    assert found["labels"][SOCKET_LABEL] == str(socket_of(docker, "qwen3.8-27b-gguf"))
+    assert found["labels"][PORT_LABEL] == ""
+
+
+def test_llamacpp_on_a_port_publishes_it_on_loopback(docker: FakeDocker) -> None:
+    wanted = server("qwen3.8-27b-gguf", options=Options(tcp=True))
+    found = service(make_launcher(docker), wanted)
+
+    assert found["ports"] == ["127.0.0.1:8002:8080"] and found["network_mode"] == "bridge"
+    assert (
+        flag(found["command"], "--host") == "0.0.0.0" and flag(found["command"], "--port") == "8080"
+    )
+    assert "healthcheck" not in found and SOCKET_LABEL not in found["labels"]
+    assert len(found["volumes"]) == 1
 
 
 def test_llamacpp_runs_the_pinned_revision_of_the_file(docker: FakeDocker) -> None:
@@ -1358,16 +1388,12 @@ def test_asking_for_a_port_publishes_one_instead(
     assert SOCKET_LABEL not in found["labels"]
 
 
-def test_every_vllm_and_sglang_server_is_on_a_socket(docker: FakeDocker) -> None:
+def test_every_server_is_on_a_socket(docker: FakeDocker) -> None:
     launcher = make_launcher(docker)
 
     for name, entry in CATALOGUE.models.items():
         document = yaml.safe_load(launcher.render(server(name)))
         found = document["services"]["server"]
-        if entry.runtime == "llamacpp":
-            assert found["ports"][0].startswith(f"127.0.0.1:{entry.port}:"), name
-            assert "--uds" not in found["command"], name
-            continue
         assert found["network_mode"] == "none" and "ports" not in found, name
         assert ("bridge" in document["services"]) == (entry.runtime == "sglang"), name
         assert ("--uds" in found["command"]) == (entry.runtime == "vllm"), name

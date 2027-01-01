@@ -140,7 +140,7 @@ answers. All four can run at once if they fit.
 | `docker/vllm/run.sh` | `Qwen/Qwen3.5-9B` (`qwen3.5-9b`) | a [Unix socket](#servers-without-a-network); `127.0.0.1:8000` with `--tcp` |
 | `docker/vllm-lmcache/run.sh` | `Qwen/Qwen2.5-3B-Instruct` (`qwen2.5-3b-lmcache`) | a Unix socket; `127.0.0.1:8001` with `--tcp` |
 | `docker/sglang/run.sh` | `Qwen/Qwen2.5-3B-Instruct` (`qwen2.5-3b-sglang`) | a Unix socket; `127.0.0.1:30000` with `--tcp` |
-| `docker/llamacpp/run.sh` | Qwen3.8-27B, 8-bit GGUF (`qwen3.8-27b-gguf`) | `127.0.0.1:8002` |
+| `docker/llamacpp/run.sh` | Qwen3.8-27B, 8-bit GGUF (`qwen3.8-27b-gguf`) | a Unix socket; `127.0.0.1:8002` with `--tcp` |
 
 ```bash
 uv run python -m app.aux_models fetch qwen3.5-9b   # about 19 GB, once
@@ -174,12 +174,12 @@ reproducible; override the `*_IMAGE` variable to try another build.
 
 ### Servers without a network
 
-Every vLLM and SGLang model (`unix_socket: true`, set by their templates in `config/models.yaml`) starts
+Every model (`unix_socket: true`, set by the templates in `config/models.yaml`) starts
 with no network and is reached on a Unix socket, `~/.cache/aie-local-llm-sockets/<name>/server.sock`
 (`socket_dir`), in a directory only your user can enter. Nothing of the server is reachable over TCP, not
-even the ports the engine opens for itself. llama.cpp servers publish a loopback port.
+even the ports the engine opens for itself.
 
-vLLM listens on the socket itself. SGLang cannot, so it gets a second container,
+vLLM and llama.cpp listen on the socket themselves. SGLang cannot, so it gets a second container,
 `aie-local-llm-<name>-bridge`: [`socat`](https://hub.docker.com/r/alpine/socat), sharing the server's
 network namespace, passing the socket's connections to the server's loopback port. It runs as your user,
 with a read-only file system and no capabilities, GPU or model cache. The two are one model to `status`,

@@ -194,8 +194,6 @@ class ModelEntry(_Strict):
             raise ValueError(f"missing: {', '.join(missing)}")
         if "@sha256:" not in str(self.image):
             raise ValueError(f"image must be pinned by digest: {self.image}")
-        if self.unix_socket and self.runtime == "llamacpp":
-            raise ValueError("unix_socket is for vLLM and SGLang servers")
         if self.unix_socket and self.runtime == "sglang":
             if "@sha256:" not in str(self.bridge_image):
                 raise ValueError("SGLang on a socket needs a bridge_image pinned by digest")

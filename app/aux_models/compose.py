@@ -84,11 +84,13 @@ def sglang_args(server: Server, *, mem_fraction: str) -> list[str]:
 
 
 def llamacpp_args(server: Server, *, model_file: str) -> list[str]:
+    # llama.cpp takes a host ending in ".sock" for a socket path. It goes last, so that it wins.
+    tcp = (
+        [] if server.unix_socket else ["--host", "0.0.0.0", "--port", str(INSIDE_PORT["llamacpp"])]
+    )
+    listen = ["--host", f"{SOCKET_INSIDE}/{SOCKET_NAME}"] if server.unix_socket else []
     return [
-        "--host",
-        "0.0.0.0",
-        "--port",
-        str(INSIDE_PORT["llamacpp"]),
+        *tcp,
         "--model",
         model_file,
         "--alias",
@@ -97,6 +99,7 @@ def llamacpp_args(server: Server, *, model_file: str) -> list[str]:
         str(server.max_model_len),
         *flag_args(server.flags),
         *server.extra_args,
+        *listen,
     ]
 
 

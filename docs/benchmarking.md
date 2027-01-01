@@ -24,7 +24,7 @@ thinking on, `tools`/`json` requests get `--thinking-max-tokens` (default 8192) 
 
 ## Workflow
 
-The benchmark tools call a server on its port. vLLM and SGLang models are on a
+The benchmark tools call a server on its port. Models are on a
 [Unix socket](../README.md#servers-without-a-network) unless started with `--tcp`, so the commands below pass
 it.
 

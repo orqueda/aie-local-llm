@@ -1,6 +1,7 @@
 #!/bin/bash
-# Start llama.cpp's server for a GGUF model, on 127.0.0.1:8002. A wrapper around the launcher, which
-# checks that the model fits in memory and returns once it answers. Models are in config/models.yaml.
+# Start llama.cpp's server for a GGUF model. A wrapper around the launcher, which checks that the model
+# fits in memory and returns once it answers. Models are in config/models.yaml. The server has no network
+# and listens on a Unix socket: call it through the gateway, or pass --tcp for 127.0.0.1:8002.
 # The GGUF file is read from the shared Hugging Face cache; a start downloads nothing. Once first:
 #   uv run python -m app.aux_models fetch qwen3.8-27b-gguf
 #

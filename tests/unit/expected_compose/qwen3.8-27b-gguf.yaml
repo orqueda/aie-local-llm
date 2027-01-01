@@ -1,4 +1,5 @@
-# llama.cpp: one container on one loopback port. The model file is read from the read-only cache.
+# llama.cpp: one container. With a socket it has no network; otherwise one loopback port.
+# The model file is read from the read-only cache.
 name: "aie-local-llm-qwen3.8-27b-gguf"
 
 services:
@@ -8,18 +9,16 @@ services:
     pull_policy: never
     gpus: all
     user: "1000:1000"
-    network_mode: bridge
-    ports:
-      - "127.0.0.1:8002:8080"
+    network_mode: none
+    # The image's own health check asks port 8080.
+    healthcheck:
+      test: ["CMD", "curl", "-f", "--unix-socket", "/run/aie/server.sock", "http://localhost/health"]
     environment:
       HOME: /tmp
     volumes:
       - "/home/user/.cache/huggingface:/hf:ro"
+      - "/home/user/.cache/aie-local-llm-sockets/qwen3.8-27b-gguf:/run/aie"
     command:
-      - "--host"
-      - "0.0.0.0"
-      - "--port"
-      - "8080"
       - "--model"
       - "/hf/hub/models--ggml-org--Qwen3.8-27B-GGUF/snapshots/04022f64f79dd60cc01a1916a0021683f6bf5a06/Qwen3.8-27B-Q8_0.gguf"
       - "--alias"
@@ -33,11 +32,14 @@ services:
       - "--flash-attn"
       - "on"
       - "--jinja"
+      - "--host"
+      - "/run/aie/server.sock"
     labels:
       "aie-local-llm.name": "qwen3.8-27b-gguf"
       "aie-local-llm.model": "ggml-org/Qwen3.8-27B-GGUF:Qwen3.8-27B-Q8_0"
       "aie-local-llm.role": "chat"
       "aie-local-llm.runtime": "llamacpp"
-      "aie-local-llm.port": "8002"
+      "aie-local-llm.port": ""
       "aie-local-llm.gpu-gib": "32"
       "aie-local-llm.host-gib": "4"
+      "aie-local-llm.socket": "/home/user/.cache/aie-local-llm-sockets/qwen3.8-27b-gguf/server.sock"

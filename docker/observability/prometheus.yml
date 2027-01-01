@@ -13,9 +13,9 @@ scrape_configs:
     static_configs:
       - targets: ["127.0.0.1:9100"]
 
-  # A server on a Unix socket (every vLLM and SGLang model) has no port: the gateway passes its metrics
-  # on. One started with --tcp is read the same way. llama.cpp is left out: its server exports metrics
-  # only when started with --metrics.
+  # A server on a Unix socket has no port: the gateway passes its metrics on. One started with --tcp is
+  # read the same way. llama.cpp is left out: its server exports metrics only when started with
+  # --metrics.
   - job_name: model-servers-via-gateway
     static_configs:
       - {targets: ["127.0.0.1:9100"], labels: {model: qwen3.5-9b, __metrics_path__: /metrics/qwen3.5-9b}}

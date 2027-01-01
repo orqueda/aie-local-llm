@@ -153,6 +153,7 @@ templates:
     role: chat
     kind: chat
     runtime: llamacpp
+    unix_socket: true
     image: ghcr.io/ggml-org/llama.cpp:server-cuda13-v1.2.0@sha256:bc70737abfc6ff7cdd487a561bd09489452158d5a283b5d1323ce0b112331b7a
     # The total across all slots; llama.cpp allocates the whole KV cache at the start.
     max_model_len: 8192

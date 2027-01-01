@@ -1,4 +1,5 @@
-# llama.cpp: one container on one loopback port. The model file is read from the read-only cache.
+# llama.cpp: one container. With a socket it has no network; otherwise one loopback port.
+# The model file is read from the read-only cache.
 name: {{ container }}
 
 services:
@@ -8,13 +9,23 @@ services:
     pull_policy: never
     gpus: all
     user: {{ user }}
+{% if socket_dir %}
+    network_mode: none
+    # The image's own health check asks port 8080.
+    healthcheck:
+      test: ["CMD", "curl", "-f", "--unix-socket", {{ socket_inside ~ "/" ~ socket_name }}, "http://localhost/health"]
+{% else %}
     network_mode: bridge
     ports:
       - {{ "127.0.0.1:" ~ port ~ ":" ~ inside_port }}
+{% endif %}
     environment:
       HOME: /tmp
     volumes:
       - {{ hf_cache ~ ":/hf:ro" }}
+{% if socket_dir %}
+      - {{ socket_dir ~ ":" ~ socket_inside }}
+{% endif %}
     command:
 {% for argument in command %}
       - {{ argument }}
