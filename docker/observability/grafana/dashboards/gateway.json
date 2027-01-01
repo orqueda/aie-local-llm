@@ -273,6 +273,24 @@
             "type": "prometheus",
             "uid": "prometheus"
           }
+        },
+        {
+          "refId": "E",
+          "expr": "sum by (model) (llamacpp:requests_processing)",
+          "legendFormat": "{{model}} running",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "F",
+          "expr": "sum by (model) (llamacpp:requests_deferred)",
+          "legendFormat": "{{model}} waiting",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
         }
       ]
     },

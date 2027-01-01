@@ -14,8 +14,7 @@ scrape_configs:
       - targets: ["127.0.0.1:9100"]
 
   # A server on a Unix socket has no port: the gateway passes its metrics on. One started with --tcp is
-  # read the same way. llama.cpp is left out: its server exports metrics only when started with
-  # --metrics.
+  # read the same way.
   - job_name: model-servers-via-gateway
     static_configs:
       - {targets: ["127.0.0.1:9100"], labels: {model: qwen3.5-9b, __metrics_path__: /metrics/qwen3.5-9b}}
@@ -25,6 +24,7 @@ scrape_configs:
       - {targets: ["127.0.0.1:9100"], labels: {model: qwen3.8-27b-long, __metrics_path__: /metrics/qwen3.8-27b-long}}
       - {targets: ["127.0.0.1:9100"], labels: {model: qwen2.5-3b-lmcache, __metrics_path__: /metrics/qwen2.5-3b-lmcache}}
       - {targets: ["127.0.0.1:9100"], labels: {model: qwen2.5-3b-sglang, __metrics_path__: /metrics/qwen2.5-3b-sglang}}
+      - {targets: ["127.0.0.1:9100"], labels: {model: qwen3.8-27b-gguf, __metrics_path__: /metrics/qwen3.8-27b-gguf}}
       - {targets: ["127.0.0.1:9100"], labels: {model: kev-4b, __metrics_path__: /metrics/kev-4b}}
       - {targets: ["127.0.0.1:9100"], labels: {model: embed-8b, __metrics_path__: /metrics/embed-8b}}
       - {targets: ["127.0.0.1:9100"], labels: {model: embed-8b-nvfp4, __metrics_path__: /metrics/embed-8b-nvfp4}}

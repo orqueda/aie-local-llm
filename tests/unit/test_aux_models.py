@@ -613,6 +613,7 @@ def test_llamacpp_command_reads_the_cached_file(docker: FakeDocker) -> None:
     assert flag(command, "--model").startswith("/hf/hub/models--ggml-org--")
     assert flag(command, "--alias") == "ggml-org/Qwen3.8-27B-GGUF:Qwen3.8-27B-Q8_0"
     assert flag(command, "--ctx-size") == "8192" and flag(command, "--flash-attn") == "on"
+    assert "--metrics" in command
 
 
 def test_llamacpp_on_a_socket_has_no_network_and_is_health_checked_there(

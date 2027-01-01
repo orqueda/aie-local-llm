@@ -46,7 +46,7 @@ def test_prometheus_scrapes_the_catalogues_ports() -> None:
     assert jobs["gateway"]["static_configs"] == [
         {"targets": [f"127.0.0.1:{catalogue.gateway.port}"]}
     ]
-    served = {n: e for n, e in catalogue.models.items() if e.runtime in ("vllm", "sglang")}
+    served = {n: e for n, e in catalogue.models.items() if e.runtime}
     # All are on sockets, so there is nothing to scrape directly.
     assert all(entry.unix_socket for entry in served.values())
     assert set(jobs) == {"gateway", "model-servers-via-gateway"}

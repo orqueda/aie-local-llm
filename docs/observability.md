@@ -117,9 +117,9 @@ your requests contain.
 Memory is read every 5 seconds in the background. A stream that a client left has no token counts unless the
 server had already sent them.
 
-Prometheus also scrapes each model server's own `/metrics` (vLLM and SGLang), labelled with the entry name,
-so the dashboard shows running and waiting requests and KV cache use. A server that is not running shows as
-down. The models and ports in `docker/observability/prometheus.yml` are those of the catalogue: change both
+Prometheus also scrapes each model server's own `/metrics`, labelled with the entry name, so the dashboard
+shows running and waiting requests, and for vLLM and SGLang the KV cache in use (llama.cpp reports none). A
+server that is not running shows as down. The models and ports in `docker/observability/prometheus.yml` are those of the catalogue: change both
 together, and also when an environment variable moves a port.
 
 A server on a [Unix socket](../README.md#servers-without-a-network) has no port to scrape,
