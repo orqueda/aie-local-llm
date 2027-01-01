@@ -1,0 +1,49 @@
+# vLLM: one container. With a socket it has no network; otherwise one loopback port.
+name: {{ container }}
+
+services:
+  server:
+    container_name: {{ container }}
+    image: {{ image }}
+    pull_policy: never
+    gpus: all
+    ipc: host
+    user: {{ user }}
+{% if socket_dir %}
+    network_mode: none
+{% else %}
+    network_mode: bridge
+    ports:
+      - {{ "127.0.0.1:" ~ port ~ ":" ~ inside_port }}
+{% endif %}
+    environment:
+      USER: {{ username }}
+{% for key, value in env.items() %}
+      {{ key }}: {{ value }}
+{% endfor %}
+      HF_HUB_OFFLINE: "1"
+      HOME: /tmp
+      HF_HOME: /hf-cache
+    volumes:
+      - {{ hf_cache ~ ":/hf-cache" }}
+{% if cache_dir %}
+      - {{ cache_dir ~ ":/tmp/.cache" }}
+{% endif %}
+{% if template_dir %}
+      - {{ template_dir ~ ":/templates:ro" }}
+{% endif %}
+{% if socket_dir %}
+      - {{ socket_dir ~ ":" ~ socket_inside }}
+{% endif %}
+{% if entrypoint %}
+    entrypoint:
+      - {{ entrypoint }}
+{% endif %}
+    command:
+{% for argument in command %}
+      - {{ argument }}
+{% endfor %}
+    labels:
+{% for key, value in labels.items() %}
+      {{ key }}: {{ value }}
+{% endfor %}

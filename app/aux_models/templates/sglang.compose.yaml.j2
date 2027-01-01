@@ -1,0 +1,79 @@
+# SGLang. It cannot listen on a Unix socket, so with a socket there are two containers: the server,
+# with no network, and a socat sidecar in the server's network namespace that listens on the socket
+# and connects to the server's loopback port. Without a socket, one container and one loopback port.
+name: {{ container }}
+
+services:
+  server:
+    container_name: {{ container }}
+    image: {{ image }}
+    pull_policy: never
+    gpus: all
+    ipc: host
+    user: {{ user }}
+{% if socket_dir %}
+    network_mode: none
+{% else %}
+    network_mode: bridge
+    ports:
+      - {{ "127.0.0.1:" ~ port ~ ":" ~ inside_port }}
+{% endif %}
+    environment:
+      USER: {{ username }}
+{% for key, value in env.items() %}
+      {{ key }}: {{ value }}
+{% endfor %}
+      HF_HUB_OFFLINE: "1"
+      HOME: /tmp
+      HF_HOME: /hf-cache
+{% if socket_dir %}
+      # With no network there is no address to find.
+      SGLANG_HOST_IP: 127.0.0.1
+{% endif %}
+    volumes:
+      - {{ hf_cache ~ ":/hf-cache" }}
+{% if cache_dir %}
+      - {{ cache_dir ~ ":/tmp/.cache" }}
+{% endif %}
+{% if entrypoint %}
+    entrypoint:
+      - {{ entrypoint }}
+{% endif %}
+    command:
+{% for argument in command %}
+      - {{ argument }}
+{% endfor %}
+    labels:
+{% for key, value in labels.items() %}
+      {{ key }}: {{ value }}
+{% endfor %}
+{% if socket_dir %}
+
+  # The two start together: a restarted server gets a new namespace, and this one stays in the old.
+  bridge:
+    container_name: {{ bridge }}
+    image: {{ bridge_image }}
+    pull_policy: never
+    network_mode: "service:server"
+    depends_on:
+      - server
+    # The caller, or the gateway could not connect to the socket.
+    user: {{ user }}
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    # About 160 KiB for each open connection.
+    mem_limit: 256m
+    restart: "on-failure:3"
+    volumes:
+      - {{ socket_dir ~ ":" ~ socket_inside }}
+    command:
+      # backlog: socat's own queue refuses most of even 20 simultaneous connects. max-children
+      # must stay above what the gateway holds open, or the health probe cannot connect.
+      - {{ "UNIX-LISTEN:" ~ socket_inside ~ "/" ~ socket_name ~ ",fork,unlink-early,mode=600,max-children=1024,backlog=1024" }}
+      - {{ "TCP:127.0.0.1:" ~ inside_port }}
+    labels:
+      {{ bridge_label }}: {{ container }}
+{% endif %}

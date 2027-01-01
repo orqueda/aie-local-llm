@@ -38,6 +38,8 @@ cache_dir: ~/.cache/aie-local-llm
 # One directory per model on a Unix socket (unix_socket below). Outside cache_dir, which model containers
 # can write to. A socket's whole path may be at most 107 bytes.
 socket_dir: ~/.cache/aie-local-llm-sockets
+# The Compose file written for each model, from the templates in app/aux_models/templates/. Outside cache_dir.
+compose_dir: ~/.cache/aie-local-llm-compose
 
 memory:
   # Never planned for: the operating system, a desktop session, other programs.
@@ -119,6 +121,9 @@ templates:
     role: chat
     kind: chat
     runtime: sglang
+    unix_socket: true
+    # SGLang has no socket option: a sidecar with socat gives it one.
+    bridge_image: alpine/socat:1.8.1.3@sha256:c20bdf9720e300a0bf4995b28f795e45ff76ad1ad154a659e8e5f4e8e91e9ef6
     image: lmsysorg/sglang:v0.5.23@sha256:f832b5c39559c9caa900b22ad37c76fcce66470676855c42052102c537812f1f
     max_model_len: 4096
     env_prefix: SGLANG_
@@ -133,6 +138,9 @@ templates:
     role: decision
     kind: systemone
     runtime: sglang
+    unix_socket: true
+    # SGLang has no socket option: a sidecar with socat gives it one.
+    bridge_image: alpine/socat:1.8.1.3@sha256:c20bdf9720e300a0bf4995b28f795e45ff76ad1ad154a659e8e5f4e8e91e9ef6
     image: lmsysorg/sglang:v0.5.23@sha256:f832b5c39559c9caa900b22ad37c76fcce66470676855c42052102c537812f1f
     max_model_len: 16384
     env_prefix: DECISION_

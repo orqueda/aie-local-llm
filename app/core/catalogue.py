@@ -142,6 +142,8 @@ class ModelEntry(_Strict):
     gguf: str | None = None
     unix_socket: bool = False
     """The server listens on a Unix socket and has no network."""
+    bridge_image: str | None = None
+    """For SGLang on a socket: the image of the sidecar that gives it one."""
     flags: dict[str, FlagValue] = Field(default_factory=dict)
     text_only_flags: dict[str, FlagValue] | None = None
     env: dict[str, str] = Field(default_factory=dict)
@@ -192,8 +194,11 @@ class ModelEntry(_Strict):
             raise ValueError(f"missing: {', '.join(missing)}")
         if "@sha256:" not in str(self.image):
             raise ValueError(f"image must be pinned by digest: {self.image}")
-        if self.unix_socket and self.runtime != "vllm":
-            raise ValueError("unix_socket is for vLLM servers")
+        if self.unix_socket and self.runtime == "llamacpp":
+            raise ValueError("unix_socket is for vLLM and SGLang servers")
+        if self.unix_socket and self.runtime == "sglang":
+            if "@sha256:" not in str(self.bridge_image):
+                raise ValueError("SGLang on a socket needs a bridge_image pinned by digest")
         if (self.runtime == "llamacpp") != bool(self.gguf):
             raise ValueError("a llama.cpp entry, and no other, names a gguf file")
         return self
@@ -212,6 +217,8 @@ class Catalogue(_Strict):
     socket_dir: str = "~/.cache/aie-local-llm-sockets"
     """One directory per model on a Unix socket. Not inside ``cache_dir``, which every model
     container can write to."""
+    compose_dir: str = "~/.cache/aie-local-llm-compose"
+    """The Compose file written for each model. Not inside ``cache_dir`` either."""
     memory: Reserve
     gateway: Gateway = Field(default_factory=Gateway)
     aliases: dict[str, Alias] = Field(default_factory=dict)
@@ -249,8 +256,9 @@ class Catalogue(_Strict):
 
     @model_validator(mode="after")
     def _sockets_apart(self) -> Self:
-        if self.cache_dir and Path(self.socket_dir).is_relative_to(self.cache_dir):
-            raise ValueError("socket_dir must be outside cache_dir")
+        for key, directory in (("socket_dir", self.socket_dir), ("compose_dir", self.compose_dir)):
+            if self.cache_dir and Path(directory).is_relative_to(self.cache_dir):
+                raise ValueError(f"{key} must be outside cache_dir")
         return self
 
     @model_validator(mode="after")

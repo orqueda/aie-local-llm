@@ -11,14 +11,13 @@ from __future__ import annotations
 
 import argparse
 import os
-import shlex
 import sys
 from collections.abc import Sequence
 
 from dotenv import load_dotenv
 
 from app.aux_models.config import Options, Server, resolve
-from app.aux_models.launcher import Launcher, LauncherError
+from app.aux_models.launcher import GONE, Launcher, LauncherError
 from app.core.catalogue import Catalogue, get_catalogue
 from app.core.config import REPO_ROOT
 
@@ -56,7 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument(
         "--queue-timeout", type=float, default=3600, help="seconds to wait for its turn"
     )
-    up.add_argument("--dry-run", action="store_true", help="print the docker command only")
+    up.add_argument("--dry-run", action="store_true", help="print the Compose files only")
     # For the docker/*/run.sh wrappers.
     up.add_argument("--default", help=argparse.SUPPRESS)
     up.add_argument("--env-prefix", help=argparse.SUPPRESS)
@@ -160,9 +159,8 @@ def run(args: argparse.Namespace, catalogue: Catalogue, launcher: Launcher) -> N
     elif args.command == "up":
         servers = _servers(catalogue, args)
         if args.dry_run:
-            for server in servers:
-                print(shlex.join(["docker", *launcher.command(server)]))
-            try:  # beside the command, so that the output can still be pasted
+            print("---\n".join(launcher.render(s) for s in servers), end="")
+            try:  # beside the files, so that the output can still be used
                 print("\n".join(launcher.check(servers)), file=sys.stderr)
             except LauncherError as exc:
                 print(f"memory was not checked: {exc}", file=sys.stderr)
@@ -178,7 +176,8 @@ def run(args: argparse.Namespace, catalogue: Catalogue, launcher: Launcher) -> N
         if not launcher.down(_named(args.names)):
             print("Nothing to stop.")
     else:
-        running = launcher.containers(_named(args.names))
+        found = launcher.containers(_named(args.names))
+        running = [c for c in found if c.state not in GONE]
         if not running:
             raise LauncherError("nothing to wait for; start it with up")
         for container in running:
@@ -200,6 +199,7 @@ def main(argv: list[str] | None = None, launcher: Launcher | None = None) -> int
                 cache_dir,
                 reserve_gib=catalogue.memory.reserve_gib,
                 socket_dir=catalogue.socket_dir,
+                compose_dir=catalogue.compose_dir,
             ),
         )
     except (LauncherError, ValueError) as exc:

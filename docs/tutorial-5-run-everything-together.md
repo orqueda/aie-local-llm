@@ -151,8 +151,7 @@ or crashed once all four were sharing the memory pool, not just that each one ca
 ## 4. Clean up
 
 To free memory from one service without touching the others — e.g. after confirming all four work and
-you only need the chat LLM for now — stop it by name; each container was started with `--rm`, so
-stopping it also removes it, no extra step needed:
+you only need the chat LLM for now — stop it by name; `down` also removes the container:
 
 ```bash
 uv run python -m app.aux_models down parse        # parser

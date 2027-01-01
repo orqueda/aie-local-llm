@@ -1,0 +1,50 @@
+# vLLM: one container. With a socket it has no network; otherwise one loopback port.
+name: "aie-local-llm-qwen2.5-3b-lmcache"
+
+services:
+  server:
+    container_name: "aie-local-llm-qwen2.5-3b-lmcache"
+    image: "vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34"
+    pull_policy: never
+    gpus: all
+    ipc: host
+    user: "1000:1000"
+    network_mode: none
+    environment:
+      USER: "user"
+      "LMCACHE_CHUNK_SIZE": "256"
+      "LMCACHE_LOCAL_CPU": "True"
+      "LMCACHE_MAX_LOCAL_CPU_SIZE": "20"
+      HF_HUB_OFFLINE: "1"
+      HOME: /tmp
+      HF_HOME: /hf-cache
+    volumes:
+      - "/home/user/.cache/huggingface:/hf-cache"
+      - "/home/user/.cache/aie-local-llm:/tmp/.cache"
+      - "/home/user/.cache/aie-local-llm-sockets/qwen2.5-3b-lmcache:/run/aie"
+    entrypoint:
+      - "vllm"
+    command:
+      - "serve"
+      - "Qwen/Qwen2.5-3B-Instruct"
+      - "--served-model-name"
+      - "Qwen/Qwen2.5-3B-Instruct"
+      - "--max-model-len"
+      - "4096"
+      - "--gpu-memory-utilization"
+      - "0.4027"
+      - "--dtype"
+      - "bfloat16"
+      - "--kv-transfer-config"
+      - "{\"kv_connector\":\"LMCacheConnectorV1\",\"kv_role\":\"kv_both\"}"
+      - "--uds"
+      - "/run/aie/server.sock"
+    labels:
+      "aie-local-llm.name": "qwen2.5-3b-lmcache"
+      "aie-local-llm.model": "Qwen/Qwen2.5-3B-Instruct"
+      "aie-local-llm.role": "chat"
+      "aie-local-llm.runtime": "vllm"
+      "aie-local-llm.port": ""
+      "aie-local-llm.gpu-gib": "49"
+      "aie-local-llm.host-gib": "25"
+      "aie-local-llm.socket": "/home/user/.cache/aie-local-llm-sockets/qwen2.5-3b-lmcache/server.sock"

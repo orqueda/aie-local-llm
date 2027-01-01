@@ -1,0 +1,79 @@
+# SGLang. It cannot listen on a Unix socket, so with a socket there are two containers: the server,
+# with no network, and a socat sidecar in the server's network namespace that listens on the socket
+# and connects to the server's loopback port. Without a socket, one container and one loopback port.
+name: "aie-local-llm-qwen2.5-3b-sglang"
+
+services:
+  server:
+    container_name: "aie-local-llm-qwen2.5-3b-sglang"
+    image: "lmsysorg/sglang:v0.5.23@sha256:f832b5c39559c9caa900b22ad37c76fcce66470676855c42052102c537812f1f"
+    pull_policy: never
+    gpus: all
+    ipc: host
+    user: "1000:1000"
+    network_mode: none
+    environment:
+      USER: "user"
+      HF_HUB_OFFLINE: "1"
+      HOME: /tmp
+      HF_HOME: /hf-cache
+      # With no network there is no address to find.
+      SGLANG_HOST_IP: 127.0.0.1
+    volumes:
+      - "/home/user/.cache/huggingface:/hf-cache"
+      - "/home/user/.cache/aie-local-llm:/tmp/.cache"
+    command:
+      - "python3"
+      - "-m"
+      - "sglang.launch_server"
+      - "--model-path"
+      - "Qwen/Qwen2.5-3B-Instruct"
+      - "--host"
+      - "127.0.0.1"
+      - "--port"
+      - "30000"
+      - "--context-length"
+      - "4096"
+      - "--mem-fraction-static"
+      - "0.4399"
+      - "--dtype"
+      - "bfloat16"
+      - "--attention-backend"
+      - "flashinfer"
+    labels:
+      "aie-local-llm.name": "qwen2.5-3b-sglang"
+      "aie-local-llm.model": "Qwen/Qwen2.5-3B-Instruct"
+      "aie-local-llm.role": "chat"
+      "aie-local-llm.runtime": "sglang"
+      "aie-local-llm.port": ""
+      "aie-local-llm.gpu-gib": "49"
+      "aie-local-llm.host-gib": "5"
+      "aie-local-llm.socket": "/home/user/.cache/aie-local-llm-sockets/qwen2.5-3b-sglang/server.sock"
+
+  # The two start together: a restarted server gets a new namespace, and this one stays in the old.
+  bridge:
+    container_name: "aie-local-llm-qwen2.5-3b-sglang-bridge"
+    image: "alpine/socat:1.8.1.3@sha256:c20bdf9720e300a0bf4995b28f795e45ff76ad1ad154a659e8e5f4e8e91e9ef6"
+    pull_policy: never
+    network_mode: "service:server"
+    depends_on:
+      - server
+    # The caller, or the gateway could not connect to the socket.
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    # About 160 KiB for each open connection.
+    mem_limit: 256m
+    restart: "on-failure:3"
+    volumes:
+      - "/home/user/.cache/aie-local-llm-sockets/qwen2.5-3b-sglang:/run/aie"
+    command:
+      # backlog: socat's own queue refuses most of even 20 simultaneous connects. max-children
+      # must stay above what the gateway holds open, or the health probe cannot connect.
+      - "UNIX-LISTEN:/run/aie/server.sock,fork,unlink-early,mode=600,max-children=1024,backlog=1024"
+      - "TCP:127.0.0.1:30000"
+    labels:
+      "aie-local-llm.bridge-of": "aie-local-llm-qwen2.5-3b-sglang"

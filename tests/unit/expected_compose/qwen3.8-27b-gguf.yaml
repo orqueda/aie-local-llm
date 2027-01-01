@@ -1,0 +1,43 @@
+# llama.cpp: one container on one loopback port. The model file is read from the read-only cache.
+name: "aie-local-llm-qwen3.8-27b-gguf"
+
+services:
+  server:
+    container_name: "aie-local-llm-qwen3.8-27b-gguf"
+    image: "ghcr.io/ggml-org/llama.cpp:server-cuda13-b12199@sha256:19c9cdce4b2c28945e8eb5e10643a4d90876e918140210e18aebfc4ea7909536"
+    pull_policy: never
+    gpus: all
+    user: "1000:1000"
+    network_mode: bridge
+    ports:
+      - "127.0.0.1:8002:8080"
+    environment:
+      HOME: /tmp
+    volumes:
+      - "/home/user/.cache/huggingface:/hf:ro"
+    command:
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8080"
+      - "--model"
+      - "/hf/hub/models--ggml-org--Qwen3.8-27B-GGUF/snapshots/0000/Qwen3.8-27B-Q8_0.gguf"
+      - "--alias"
+      - "ggml-org/Qwen3.8-27B-GGUF:Qwen3.8-27B-Q8_0"
+      - "--ctx-size"
+      - "8192"
+      - "--parallel"
+      - "1"
+      - "--n-gpu-layers"
+      - "999"
+      - "--flash-attn"
+      - "on"
+      - "--jinja"
+    labels:
+      "aie-local-llm.name": "qwen3.8-27b-gguf"
+      "aie-local-llm.model": "ggml-org/Qwen3.8-27B-GGUF:Qwen3.8-27B-Q8_0"
+      "aie-local-llm.role": "chat"
+      "aie-local-llm.runtime": "llamacpp"
+      "aie-local-llm.port": "8002"
+      "aie-local-llm.gpu-gib": "32"
+      "aie-local-llm.host-gib": "4"

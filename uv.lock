@@ -22,6 +22,7 @@ dependencies = [
     { name = "httpx" },
     { name = "httpx2" },
     { name = "huggingface-hub" },
+    { name = "jinja2" },
     { name = "openai" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
@@ -42,7 +43,6 @@ ui = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "jinja2" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -57,6 +57,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "httpx2", specifier = ">=2" },
     { name = "huggingface-hub", specifier = ">=1" },
+    { name = "jinja2", specifier = ">=3.1" },
     { name = "openai", specifier = ">=1.50" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.25" },
     { name = "opentelemetry-sdk", specifier = ">=1.25" },
@@ -74,7 +75,6 @@ provides-extras = ["ui"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "jinja2", specifier = ">=3.1" },
     { name = "mypy", specifier = ">=1.11" },
     { name = "pytest", specifier = ">=8.0" },
     { name = "pytest-asyncio", specifier = ">=0.24" },

@@ -1,0 +1,59 @@
+# vLLM: one container. With a socket it has no network; otherwise one loopback port.
+name: "aie-local-llm-rerank-8b"
+
+services:
+  server:
+    container_name: "aie-local-llm-rerank-8b"
+    image: "vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
+    pull_policy: never
+    gpus: all
+    ipc: host
+    user: "1000:1000"
+    network_mode: none
+    environment:
+      USER: "user"
+      HF_HUB_OFFLINE: "1"
+      HOME: /tmp
+      HF_HOME: /hf-cache
+    volumes:
+      - "/home/user/.cache/huggingface:/hf-cache"
+      - "/home/user/.cache/aie-local-llm:/tmp/.cache"
+      - "/home/user/chat-templates:/templates:ro"
+      - "/home/user/.cache/aie-local-llm-sockets/rerank-8b:/run/aie"
+    command:
+      - "nvidia/Nemotron-3.5-Rerank-8B-BF16"
+      - "--served-model-name"
+      - "nvidia/Nemotron-3.5-Rerank-8B-BF16"
+      - "--max-model-len"
+      - "32768"
+      - "--gpu-memory-utilization"
+      - "0.2384"
+      - "--revision"
+      - "a83e1ff1cc02745110586d723807b0ee0e09c422"
+      - "--tokenizer-revision"
+      - "a83e1ff1cc02745110586d723807b0ee0e09c422"
+      - "--runner"
+      - "pooling"
+      - "--dtype"
+      - "bfloat16"
+      - "--compilation-config"
+      - "{\"compile_mm_encoder\":true}"
+      - "--limit-mm-per-prompt"
+      - "{\"image\":1}"
+      - "--pooler-config"
+      - "{\"seq_pooling_type\":\"MEAN\",\"use_activation\":false}"
+      - "--chat-template-content-format"
+      - "openai"
+      - "--chat-template"
+      - "/templates/reranker_chat_template.nvidia--Nemotron-3.5-Rerank-8B-BF16.a83e1ff1cc02745110586d723807b0ee0e09c422.jinja"
+      - "--uds"
+      - "/run/aie/server.sock"
+    labels:
+      "aie-local-llm.name": "rerank-8b"
+      "aie-local-llm.model": "nvidia/Nemotron-3.5-Rerank-8B-BF16"
+      "aie-local-llm.role": "rerank"
+      "aie-local-llm.runtime": "vllm"
+      "aie-local-llm.port": ""
+      "aie-local-llm.gpu-gib": "29"
+      "aie-local-llm.host-gib": "4.5"
+      "aie-local-llm.socket": "/home/user/.cache/aie-local-llm-sockets/rerank-8b/server.sock"

@@ -1,0 +1,49 @@
+# vLLM: one container. With a socket it has no network; otherwise one loopback port.
+name: "aie-local-llm-parse"
+
+services:
+  server:
+    container_name: "aie-local-llm-parse"
+    image: "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e"
+    pull_policy: never
+    gpus: all
+    ipc: host
+    user: "1000:1000"
+    network_mode: none
+    environment:
+      USER: "user"
+      HF_HUB_OFFLINE: "1"
+      HOME: /tmp
+      HF_HOME: /hf-cache
+    volumes:
+      - "/home/user/.cache/huggingface:/hf-cache"
+      - "/home/user/.cache/aie-local-llm:/tmp/.cache"
+      - "/home/user/.cache/aie-local-llm-sockets/parse:/run/aie"
+    command:
+      - "nvidia/Nemotron-3.5-Parse"
+      - "--served-model-name"
+      - "nvidia/Nemotron-3.5-Parse"
+      - "--max-model-len"
+      - "16384"
+      - "--gpu-memory-utilization"
+      - "0.0403"
+      - "--revision"
+      - "c06ae3d0360b0c7ad02dd2c8ca678eb8d379f423"
+      - "--tokenizer-revision"
+      - "c06ae3d0360b0c7ad02dd2c8ca678eb8d379f423"
+      - "--code-revision"
+      - "c06ae3d0360b0c7ad02dd2c8ca678eb8d379f423"
+      - "--trust-remote-code"
+      - "--speculative-config"
+      - "{\"method\":\"dflash\",\"model\":\"/hf-cache/hub/models--nvidia--Nemotron-3.5-Parse/snapshots/c06ae3d0360b0c7ad02dd2c8ca678eb8d379f423/dflash2\",\"num_speculative_tokens\":16}"
+      - "--uds"
+      - "/run/aie/server.sock"
+    labels:
+      "aie-local-llm.name": "parse"
+      "aie-local-llm.model": "nvidia/Nemotron-3.5-Parse"
+      "aie-local-llm.role": "parse"
+      "aie-local-llm.runtime": "vllm"
+      "aie-local-llm.port": ""
+      "aie-local-llm.gpu-gib": "4.9"
+      "aie-local-llm.host-gib": "5.5"
+      "aie-local-llm.socket": "/home/user/.cache/aie-local-llm-sockets/parse/server.sock"

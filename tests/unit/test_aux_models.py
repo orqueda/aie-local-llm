@@ -14,8 +14,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from app.aux_models.__main__ import main
+from app.aux_models.compose import BRIDGE_LABEL
 from app.aux_models.config import Options, Server, flag_args, resolve
 from app.aux_models.hub import HubError, Repo
 from app.aux_models.launcher import (
@@ -57,6 +59,14 @@ def wrapper(name: str, prefix: str, **env: str) -> Server:
     return resolve(CATALOGUE, name, env=variables, env_prefix=prefix, named=False)
 
 
+@dataclasses.dataclass
+class FakeContainer:
+    labels: dict[str, str] = dataclasses.field(default_factory=dict)
+    network: str = "bridge"
+    ports: list[str] = dataclasses.field(default_factory=list)
+    state: str = "running"
+
+
 class FakeDocker:
     """Keeps a list of containers and answers the few subcommands the launcher uses."""
 
@@ -66,12 +76,18 @@ class FakeDocker:
         self.sockets = home / "sockets"
         """The fixture makes it a short path, as a socket's has to be."""
         self.calls: list[list[str]] = []
-        self.containers: dict[str, dict[str, str]] = {}
+        self.containers: dict[str, FakeContainer] = {}
+        self.started: list[dict[str, Any]] = []
+        """The Compose files that were run."""
         self.images_present = True
+        self.pulled: set[str] = set()
         self.hub = FakeHub(home)
-        self.publish = "127.0.0.1"
+        self.publish = ""
+        """Set to publish elsewhere than the file says."""
         self.network = "none"
         """What docker says the network of a container started without one is."""
+        self.sidecar_state = "running"
+        self.compose_error = ""
         self.exit_on_logs = False
         self.log = "INFO starting\n"
         self.followed: list[str] = []
@@ -82,46 +98,81 @@ class FakeDocker:
         assert args[0] == "docker"
         call = list(args[1:])
         self.calls.append(call)
-        code, out = 0, ""
+        code, out, error = 0, "", ""
         if call[:2] == ["image", "inspect"]:
-            code = 0 if self.images_present else 1
+            code = 0 if self.images_present or call[2] in self.pulled else 1
         elif call[0] == "pull":
-            self.images_present = True
-        elif call[0] == "ps" and "--format" in call:
-            out = "".join(self._row(n, c) for n, c in self.containers.items() if NAME_LABEL in c)
+            self.pulled.add(call[1])
+        elif call[0] == "compose":
+            code, error = self._compose(Path(call[call.index("-f") + 1]))
         elif call[0] == "ps":
-            name = call[-1].removeprefix("name=^").removesuffix("$")
-            out = f"id-{name}\n" if name in self.containers else ""
-        elif call[:2] == ["run", "-d"]:
-            labels = dict(
-                v.split("=", 1) for f, v in zip(call, call[1:], strict=False) if f == "--label"
-            )
-            self.containers[call[call.index("--name") + 1]] = labels
+            out = self._ps(call)
         elif call[0] == "run":
             (self.templates / call[-1].removeprefix("/out/")).write_text("template")
         elif call[0] == "inspect":
-            out = f"{self.network}\n"
+            template, name = call[2], call[3]
+            container = self.containers[name]
+            out = f"id-{name}\n" if template == "{{.Id}}" else f"{container.network}\n"
         elif call[0] == "port":
-            out = f"8000/tcp -> {self.publish}:{self.containers[call[1]][PORT_LABEL]}\n"
+            out = "".join(
+                f"{inside}/tcp -> {self.publish or host}:{port}\n"
+                for host, port, inside in (p.split(":") for p in self.containers[call[1]].ports)
+            )
         elif call[0] == "stop":
-            del self.containers[call[1]]
-        return subprocess.CompletedProcess(list(args), code, out, "")
+            self.containers[call[1]].state = "exited"
+        elif call[0] == "rm":
+            del self.containers[call[-1]]
+        return subprocess.CompletedProcess(list(args), code, out, error)
+
+    def _compose(self, path: Path) -> tuple[int, str]:
+        """``up``: one container for each service of the file."""
+        document = yaml.safe_load(path.read_text())
+        self.started.append(document)
+        for service in document["services"].values():
+            network = service["network_mode"]
+            if network == "none":
+                network = self.network
+            state = "running"
+            if network.startswith("service:"):
+                server = document["services"][network.removeprefix("service:")]
+                network = f"container:id-{server['container_name']}"
+                state = self.sidecar_state
+            self.containers[service["container_name"]] = FakeContainer(
+                dict(service["labels"]), network, service.get("ports", []), state
+            )
+        return (1, "progress\n" * 200 + self.compose_error) if self.compose_error else (0, "")
+
+    def _ps(self, call: list[str]) -> str:
+        wanted = call[call.index("--filter") + 1]
+        if wanted.startswith("name="):
+            name = wanted.removeprefix("name=^").removesuffix("$")
+            container = self.containers.get(name)
+            if "-q" in call:
+                return f"id-{name}\n" if container and container.state == "running" else ""
+            return f"{container.state}\n" if container else ""
+        if wanted == f"label={BRIDGE_LABEL}":
+            return "".join(
+                f"{n}\t{c.state}\t{c.labels[BRIDGE_LABEL]}\n"
+                for n, c in self.containers.items()
+                if BRIDGE_LABEL in c.labels
+            )
+        return "".join(
+            self._row(n, c) for n, c in self.containers.items() if NAME_LABEL in c.labels
+        )
 
     def follow(self, name: str) -> "FakeLog":
         self.followed.append(name)
         return FakeLog(self)
 
     @staticmethod
-    def _row(name: str, labels: dict[str, str]) -> str:
+    def _row(name: str, container: FakeContainer) -> str:
+        labels = container.labels
         keys = (NAME_LABEL, MODEL_LABEL, ROLE_LABEL, PORT_LABEL, GPU_LABEL, HOST_LABEL)
         port = labels[PORT_LABEL]
         ports = f"127.0.0.1:{port}->8000/tcp" if port else ""
         later = [labels.get(k, "") for k in (STARTED_LABEL, RUNTIME_LABEL, SOCKET_LABEL)]
-        row = [name, *[labels[k] for k in keys], "running", ports, *later]
+        row = [name, *[labels[k] for k in keys], container.state, ports, *later]
         return "\t".join(row) + "\n"
-
-    def server_calls(self) -> list[list[str]]:
-        return [c for c in self.calls if c[:2] == ["run", "-d"]]
 
 
 class FakeHub:
@@ -162,8 +213,10 @@ class FakeLog:
 
     def __init__(self, docker: FakeDocker) -> None:
         self.docker = docker
-        if docker.exit_on_logs:
-            docker.containers.clear()
+        if docker.exit_on_logs:  # the servers, not their sidecars
+            for container in docker.containers.values():
+                if NAME_LABEL in container.labels:
+                    container.state = "exited"
 
     def read(self) -> str:
         return self.docker.log
@@ -259,6 +312,12 @@ def flag(call: list[str], name: str) -> str:
     return call[call.index(name) + 1]
 
 
+def service(launcher: Launcher, wanted: Server, name: str = "server") -> dict[str, Any]:
+    """One container of the server's Compose file."""
+    found: dict[str, Any] = yaml.safe_load(launcher.render(wanted))["services"][name]
+    return found
+
+
 def forget(docker: FakeDocker, model: str) -> None:
     """Remove a repository from the fake cache."""
     repo = f"models--{model.replace('/', '--')}"
@@ -319,8 +378,9 @@ def test_a_server_run_elsewhere_is_not_started() -> None:
 
 
 def test_decision_model_command_pins_its_revision_and_memory(docker: FakeDocker) -> None:
-    command = make_launcher(docker).command(server("kev-4b"))
-    assert flag(command, "-p") == "127.0.0.1:8003:30000"
+    found = service(make_launcher(docker), server("kev-4b", options=ON_A_PORT))
+    command = found["command"]
+    assert found["ports"] == ["127.0.0.1:8003:30000"]
     assert flag(command, "--revision") == CATALOGUE.models["kev-4b"].revision
     assert float(flag(command, "--mem-fraction-static")) == pytest.approx(
         11 / (115 - 3.6), abs=1e-4
@@ -328,7 +388,7 @@ def test_decision_model_command_pins_its_revision_and_memory(docker: FakeDocker)
     assert flag(command, "--context-length") == "16384"
     assert "--enable-metrics" in command
     # The chat template's flags do not apply.
-    assert "--dtype" not in command and "HF_HUB_OFFLINE=1" in command
+    assert "--dtype" not in command and found["environment"]["HF_HUB_OFFLINE"] == "1"
 
 
 def test_flag_values_are_rendered_and_ranges_expanded() -> None:
@@ -416,7 +476,7 @@ def test_memory_becomes_a_fraction_of_this_machine(docker: FakeDocker) -> None:
 
 
 # --------------------------------------------------------------------------------------------
-# The docker command
+# The Compose file
 # --------------------------------------------------------------------------------------------
 
 
@@ -425,35 +485,43 @@ def test_command_publishes_on_loopback_and_keeps_the_token_out(
     docker: FakeDocker, name: str, port: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HF_TOKEN", "hf_secret_value")
-    command = make_launcher(docker).command(server(name, env=os.environ, options=ON_A_PORT))
-    assert flag(command, "-p") == f"127.0.0.1:{port}:8000"
-    assert "HF_TOKEN" not in command and "hf_secret_value" not in " ".join(command)
-    assert "HF_HUB_OFFLINE=1" in command and flag(command, "--pull") == "never"
-    assert flag(command, "--name") == f"aie-local-llm-{name}"
-    assert flag(command, "--user") == f"{os.getuid()}:{os.getgid()}"
-    assert f"{docker.home}/.cache/aux:/tmp/.cache" in command and "--rm" in command
+    launcher = make_launcher(docker)
+    wanted = server(name, env=os.environ, options=ON_A_PORT)
+    text = launcher.render(wanted)
+    found = service(launcher, wanted)
+
+    assert found["ports"] == [f"127.0.0.1:{port}:8000"] and found["network_mode"] == "bridge"
+    assert "HF_TOKEN" not in text and "hf_secret_value" not in text
+    assert found["environment"]["HF_HUB_OFFLINE"] == "1" and found["pull_policy"] == "never"
+    assert found["container_name"] == f"aie-local-llm-{name}"
+    assert found["user"] == f"{os.getuid()}:{os.getgid()}"
+    assert f"{docker.home}/.cache/aux:/tmp/.cache" in found["volumes"]
+    # A stopped server keeps its container and its log.
+    assert "restart" not in found
+    command = found["command"]
     assert flag(command, "--revision") == flag(command, "--tokenizer-revision")
 
 
 def test_command_labels_the_container_with_its_plan(docker: FakeDocker) -> None:
-    command = make_launcher(docker).command(server("embed-1b-nvfp4", options=ON_A_PORT))
-    assert f"{RUNTIME_LABEL}=vllm" in command
-    for label in (f"{NAME_LABEL}=embed-1b-nvfp4", f"{ROLE_LABEL}=embed", f"{GPU_LABEL}=6"):
-        assert label in command
-    assert f"{HOST_LABEL}=4.5" in command and f"{PORT_LABEL}=8015" in command
+    found = service(make_launcher(docker), server("embed-1b-nvfp4", options=ON_A_PORT))
+    labels, command = found["labels"], found["command"]
+    assert labels[RUNTIME_LABEL] == "vllm" and labels[NAME_LABEL] == "embed-1b-nvfp4"
+    assert (labels[ROLE_LABEL], labels[GPU_LABEL]) == ("embed", "6")
+    assert (labels[HOST_LABEL], labels[PORT_LABEL]) == ("4.5", "8015")
     sizes = command[command.index("--cudagraph-capture-sizes") + 1 :]
     assert sizes[:6] == ["1", "2", "4", "8", "16", "24"] and sizes[-1] == "32768"
 
 
 @pytest.mark.parametrize("name", ["embed-8b", "rerank-8b"])
 def test_text_only_turns_off_images(docker: FakeDocker, name: str) -> None:
-    command = make_launcher(docker).command(server(name, options=Options(text_only=True)))
+    wanted = server(name, options=Options(text_only=True))
+    command = service(make_launcher(docker), wanted)["command"]
     assert flag(command, "--limit-mm-per-prompt") == '{"image":0}'
     assert command.count("--limit-mm-per-prompt") == 1 and "--compilation-config" not in command
 
 
 def test_parser_command_has_the_draft_and_code_revision(docker: FakeDocker) -> None:
-    command = make_launcher(docker).command(server("parse"))
+    command = service(make_launcher(docker), server("parse"))["command"]
     assert flag(command, "--code-revision") == PARSE_REVISION
     assert json.loads(flag(command, "--speculative-config")) == {
         "method": "dflash",
@@ -462,20 +530,21 @@ def test_parser_command_has_the_draft_and_code_revision(docker: FakeDocker) -> N
         "num_speculative_tokens": 16,
     }
     off = server("parse", env={"NEMOTRON_PARSE_DRAFT_TOKENS": "0"})
-    assert "--speculative-config" not in make_launcher(docker).command(off)
+    assert "--speculative-config" not in service(make_launcher(docker), off)["command"]
 
 
 def test_lmcache_command(docker: FakeDocker) -> None:
     lmcache = wrapper("qwen2.5-3b-lmcache", "VLLM_", MAX_MODEL_LEN="2048")
-    command = make_launcher(docker).command(lmcache)
-    assert flag(command, "--network") == "none" and flag(command, "--entrypoint") == "vllm"
+    found = service(make_launcher(docker), lmcache)
+    command = found["command"]
+    assert found["network_mode"] == "none" and found["entrypoint"] == ["vllm"]
     assert flag(command, "--uds") == "/run/aie/server.sock"
-    image = command.index(lmcache.image)
-    assert command[image + 1 : image + 3] == ["serve", "Qwen/Qwen2.5-3B-Instruct"]
+    assert command[:2] == ["serve", "Qwen/Qwen2.5-3B-Instruct"]
     assert json.loads(flag(command, "--kv-transfer-config"))["kv_role"] == "kv_both"
-    assert "LMCACHE_MAX_LOCAL_CPU_SIZE=20" in command
+    assert found["environment"]["LMCACHE_MAX_LOCAL_CPU_SIZE"] == "20"
     bigger = server("qwen2.5-3b-lmcache", env={"LMCACHE_MAX_LOCAL_CPU_SIZE": "40"})
-    assert "LMCACHE_MAX_LOCAL_CPU_SIZE=40" in make_launcher(docker).command(bigger)
+    environment = service(make_launcher(docker), bigger)["environment"]
+    assert environment["LMCACHE_MAX_LOCAL_CPU_SIZE"] == "40"
 
 
 def test_a_model_variable_stays_with_its_kind_of_server() -> None:
@@ -485,8 +554,10 @@ def test_a_model_variable_stays_with_its_kind_of_server() -> None:
 
 
 def test_sglang_command(docker: FakeDocker) -> None:
-    command = make_launcher(docker).command(server("qwen2.5-3b-sglang"))
-    assert flag(command, "-p") == "127.0.0.1:30000:30000"
+    wanted = server("qwen2.5-3b-sglang", options=ON_A_PORT)
+    found = service(make_launcher(docker), wanted)
+    command = found["command"]
+    assert found["ports"] == ["127.0.0.1:30000:30000"] and flag(command, "--host") == "0.0.0.0"
     assert flag(command, "--model-path") == "Qwen/Qwen2.5-3B-Instruct"
     assert flag(command, "--context-length") == "4096"
     assert float(flag(command, "--mem-fraction-static")) == pytest.approx(
@@ -509,7 +580,7 @@ def test_sglang_takes_its_share_of_what_is_free_as_it_starts(
     sized = launcher.sized(server("kev-4b"))
     assert sized.gpu_memory_utilization is None
     seen[0] = memory  # other models loaded while this one was queued
-    share = float(flag(launcher.command(sized), "--mem-fraction-static"))
+    share = float(flag(service(launcher, sized)["command"], "--mem-fraction-static"))
     assert share * free == pytest.approx(11, abs=0.02)
 
 
@@ -518,7 +589,7 @@ def test_a_fraction_given_for_sglang_is_of_the_free_memory(docker: FakeDocker) -
     given = wrapper("qwen2.5-3b-sglang", "SGLANG_", GPU_MEMORY_UTILIZATION="0.2")
     sized = launcher.sized(given)
     assert sized.gpu_gib == 9.3  # 0.2 of 50 - 3.6
-    assert flag(launcher.command(sized), "--mem-fraction-static") == "0.2"
+    assert flag(service(launcher, sized)["command"], "--mem-fraction-static") == "0.2"
 
 
 @pytest.mark.parametrize("available", [14.0, 2.0])
@@ -526,13 +597,16 @@ def test_sglang_forced_into_too_little_memory_is_given_all_of_it(
     docker: FakeDocker, available: float
 ) -> None:
     launcher = make_launcher(docker, memory=lambda: HostMemory(available, TOTAL))
-    assert flag(launcher.command(server("kev-4b")), "--mem-fraction-static") == "1"
+    command = service(launcher, server("kev-4b"))["command"]
+    assert flag(command, "--mem-fraction-static") == "1"
 
 
 def test_llamacpp_command_reads_the_cached_file(docker: FakeDocker) -> None:
-    command = make_launcher(docker).command(server("qwen3.8-27b-gguf"))
-    assert flag(command, "-p") == "127.0.0.1:8002:8080"
-    assert f"{docker.home}/.cache/huggingface:/hf:ro" in command and "HF_TOKEN" not in command
+    found = service(make_launcher(docker), server("qwen3.8-27b-gguf"))
+    command = found["command"]
+    assert found["ports"] == ["127.0.0.1:8002:8080"]
+    assert found["volumes"] == [f"{docker.home}/.cache/huggingface:/hf:ro"]
+    assert "HF_TOKEN" not in found["environment"]
     assert flag(command, "--model").startswith("/hf/hub/models--ggml-org--")
     assert flag(command, "--alias") == "ggml-org/Qwen3.8-27B-GGUF:Qwen3.8-27B-Q8_0"
     assert flag(command, "--ctx-size") == "8192" and flag(command, "--flash-attn") == "on"
@@ -541,10 +615,10 @@ def test_llamacpp_command_reads_the_cached_file(docker: FakeDocker) -> None:
 def test_llamacpp_file_that_is_not_downloaded_is_reported(docker: FakeDocker) -> None:
     forget(docker, "ggml-org/Qwen3.8-27B-GGUF")
     with pytest.raises(LauncherError, match="fetch qwen3.8-27b-gguf"):
-        make_launcher(docker).command(server("qwen3.8-27b-gguf"))
+        make_launcher(docker).render(server("qwen3.8-27b-gguf"))
     with pytest.raises(LauncherError, match="model file is not in the cache"):
         make_launcher(docker).up([server("qwen3.8-27b-gguf")])
-    assert not docker.server_calls()
+    assert not docker.started
 
 
 # --------------------------------------------------------------------------------------------
@@ -616,7 +690,7 @@ def test_wait_times_out_and_leaves_the_server(docker: FakeDocker) -> None:
 def test_down_stops_only_labelled_containers(docker: FakeDocker) -> None:
     launcher = make_launcher(docker)
     launcher.up([server("embed-8b"), server("embed-1b"), server("rerank-8b")])
-    docker.containers["someone-elses"] = {}
+    docker.containers["someone-elses"] = FakeContainer()
     assert launcher.down(["embed-1b"]) == ["aie-local-llm-embed-1b"]
     assert launcher.down() == [EMBED, "aie-local-llm-rerank-8b"]
     assert list(docker.containers) == ["someone-elses"]
@@ -645,13 +719,13 @@ def short_of(docker: FakeDocker, available: float, **kwargs: Any) -> Launcher:
 
 def test_a_model_that_does_not_fit_is_not_started(docker: FakeDocker) -> None:
     make_launcher(docker).up([server("embed-8b")])
-    started = len(docker.server_calls())
+    started = len(docker.started)
     with pytest.raises(LauncherError) as refused:
         short_of(docker, 40, usage=lambda name: (20.0, 4.0)).up([server("gemma-4-26b")])
     message = str(refused.value)
     assert "gemma-4-26b needs 38.0 GiB (30 GPU + 8 host): does not fit" in message
     assert "down embed-8b" in message and "--force" in message
-    assert len(docker.server_calls()) == started
+    assert len(docker.started) == started
     assert not make_launcher(docker).queue.tickets()
 
 
@@ -664,7 +738,7 @@ def test_several_models_are_checked_together_before_any_starts(docker: FakeDocke
     # 40 and 38 GiB each fit into 80 less the reserve; together they do not.
     with pytest.raises(LauncherError, match="need 78.0 GiB"):
         short_of(docker, 80).up([server("qwen3.5-9b"), server("gemma-4-26b")])
-    assert not docker.server_calls()
+    assert not docker.started
 
 
 def test_growth_still_due_counts_against_a_new_model(docker: FakeDocker) -> None:
@@ -717,7 +791,7 @@ def test_a_launch_waits_behind_the_queue_and_gives_up(docker: FakeDocker) -> Non
     with pytest.raises(LauncherError, match="embed-8b is still queued"):
         launcher.up([server("parse")], queue_timeout_s=150)
     assert [t.name for t in launcher.queue.tickets()] == ["embed-8b"]
-    assert not docker.server_calls()
+    assert not docker.started
 
 
 def test_the_same_model_is_not_queued_twice(docker: FakeDocker) -> None:
@@ -734,7 +808,7 @@ def test_the_check_is_repeated_at_the_head_of_the_queue(docker: FakeDocker) -> N
     launcher = make_launcher(docker, memory=lambda: next(readings))
     with pytest.raises(LauncherError, match="does not fit"):
         launcher.up([server("gemma-4-26b")])
-    assert not docker.server_calls() and not launcher.queue.tickets()
+    assert not docker.started and not launcher.queue.tickets()
 
 
 def test_up_leaves_the_queue_after_a_failure(docker: FakeDocker) -> None:
@@ -761,15 +835,16 @@ def chat_server(sha_of: bytes = b"vocabulary") -> Server:
 
 
 def test_chat_command_has_the_entry_settings(docker: FakeDocker) -> None:
-    command = make_launcher(docker).command(server("gpt-oss-120b"))
-    assert flag(command, "--name") == "aie-local-llm-gpt-oss-120b"
-    assert flag(command, "--network") == "none" and "-p" not in command
+    found = service(make_launcher(docker), server("gpt-oss-120b"))
+    command = found["command"]
+    assert found["container_name"] == "aie-local-llm-gpt-oss-120b"
+    assert found["network_mode"] == "none" and "ports" not in found
     assert float(flag(command, "--gpu-memory-utilization")) == pytest.approx(75 / TOTAL, abs=1e-4)
     assert flag(command, "--max-model-len") == "32768"
     assert flag(command, "--reasoning-parser") == "openai_gptoss"
-    assert "TIKTOKEN_ENCODINGS_BASE=/tmp/.cache/tiktoken" in command
+    assert found["environment"]["TIKTOKEN_ENCODINGS_BASE"] == "/tmp/.cache/tiktoken"
     assert flag(command, "--revision") == CATALOGUE.models["gpt-oss-120b"].revision
-    assert "HF_HUB_OFFLINE=1" in command
+    assert found["environment"]["HF_HUB_OFFLINE"] == "1"
 
 
 @pytest.mark.parametrize(
@@ -779,10 +854,11 @@ def test_chat_command_has_the_entry_settings(docker: FakeDocker) -> None:
 def test_other_chat_models_have_their_parsers(
     docker: FakeDocker, name: str, reasoning: str, tools: str
 ) -> None:
-    command = make_launcher(docker).command(server(name))
+    found = service(make_launcher(docker), server(name))
+    command = found["command"]
     assert flag(command, "--reasoning-parser") == reasoning
     assert flag(command, "--tool-call-parser") == tools
-    assert not any(part.startswith("TIKTOKEN") for part in command)
+    assert not any(key.startswith("TIKTOKEN") for key in found["environment"])
 
 
 def test_fetch_leaves_out_the_skipped_paths(docker: FakeDocker) -> None:
@@ -854,9 +930,10 @@ def test_cli_dry_run_starts_nothing_and_shows_the_verdict(
     argv = ["up", "embed-8b", "parse", "--dry-run"]
     assert main(argv, make_launcher(docker)) == 0
     out, err = capsys.readouterr()
-    assert out.count("docker run -d") == 2 and "fits" not in out
+    names = [d["name"] for d in yaml.safe_load_all(out)]
+    assert names == ["aie-local-llm-embed-8b", "aie-local-llm-parse"] and "fits" not in out
     assert "embed-8b parse need 39.9 GiB" in err and "fits." in err
-    assert not any(c[0] in ("run", "pull", "stop") for c in docker.calls)
+    assert not any(c[0] in ("compose", "run", "pull", "stop", "rm") for c in docker.calls)
     assert not make_launcher(docker).queue.tickets()
 
 
@@ -989,7 +1066,7 @@ def test_stop_script_stops_the_project_containers(tmp_path: Path) -> None:
     log = tmp_path / "stopped"
     script = (
         'if [[ "$*" == *"name=^aie-local-llm-"* ]]; then echo aie-local-llm-parse; fi\n'
-        f'if [ "$1" = stop ]; then echo "$2" >> {log}; fi\n'
+        f'if [ "$1" = stop ] || [ "$1" = rm ]; then echo "$1 ${{@: -1}}" >> {log}; fi\n'
     )
     subprocess.run(
         ["bash", str(REPO / "docker/stop.sh")],
@@ -997,7 +1074,7 @@ def test_stop_script_stops_the_project_containers(tmp_path: Path) -> None:
         check=True,
         capture_output=True,
     )
-    assert log.read_text().split() == ["aie-local-llm-parse"]
+    assert log.read_text().splitlines() == ["stop aie-local-llm-parse", "rm aie-local-llm-parse"]
 
 
 # --------------------------------------------------------------------------------------------
@@ -1012,9 +1089,10 @@ def fetched(docker: FakeDocker) -> list[object]:
 
 def test_a_start_cannot_reach_the_hub_or_a_registry(docker: FakeDocker) -> None:
     make_launcher(docker, started_by="gateway").up([server("embed-8b")])
-    (call,) = docker.server_calls()
-    assert flag(call, "--pull") == "never" and "HF_HUB_OFFLINE=1" in call
-    assert "HF_TOKEN" not in call and not fetched(docker)
+    (document,) = docker.started
+    found = document["services"]["server"]
+    assert found["pull_policy"] == "never" and found["environment"]["HF_HUB_OFFLINE"] == "1"
+    assert "HF_TOKEN" not in found["environment"] and not fetched(docker)
     (container,) = make_launcher(docker).containers()
     assert container.started_by == "gateway"
 
@@ -1058,14 +1136,14 @@ def test_nothing_is_downloaded_for_a_start(
     with pytest.raises(LauncherError, match=reason) as refused:
         make_launcher(docker).up([wanted])
     assert f"uv run python -m app.aux_models fetch {name}" in str(refused.value)
-    assert not fetched(docker) and not docker.server_calls()
+    assert not fetched(docker) and not docker.started
 
 
 def test_nothing_starts_if_one_of_several_is_missing(docker: FakeDocker) -> None:
     forget(docker, server("embed-1b").model)
     with pytest.raises(LauncherError, match="fetch embed-1b"):
         make_launcher(docker).up([server("embed-8b"), server("embed-1b")])
-    assert not docker.server_calls() and not make_launcher(docker).queue.tickets()
+    assert not docker.started and not make_launcher(docker).queue.tickets()
 
 
 def test_an_adapter_needs_the_pinned_revision_of_its_base(docker: FakeDocker) -> None:
@@ -1093,10 +1171,11 @@ def test_fetch_gets_what_a_start_needs(bare: FakeDocker, name: str) -> None:
     with pytest.raises(LauncherError, match="not started"):
         launcher.up([wanted])
     launcher.fetch([wanted])
-    assert f"{name} is ready to start" in lines and not bare.server_calls()
-    assert [c for c in bare.calls if c[0] == "pull"] == [["pull", wanted.image]]
+    assert f"{name} is ready to start" in lines and not bare.started
+    images = [wanted.image, *([wanted.bridge_image] if name == "kev-4b" else [])]
+    assert [c for c in bare.calls if c[0] == "pull"] == [["pull", i] for i in images]
     launcher.up([wanted])
-    assert len(bare.server_calls()) == 1
+    assert len(bare.started) == 1
 
 
 def test_fetch_gets_an_adapters_base_and_the_gguf_alone(bare: FakeDocker) -> None:
@@ -1141,7 +1220,7 @@ def test_fetch_makes_a_template_without_a_network_and_keeps_it(bare: FakeDocker)
     launcher.fetch([other])
     assert len(made()) == 3  # without a revision, every fetch
     launcher.up([rerank])
-    name = flag(bare.server_calls()[0], "--chat-template")
+    name = flag(bare.started[0]["services"]["server"]["command"], "--chat-template")
     assert name == f"/templates/{launcher.template_name(rerank)}" and str(rerank.revision) in name
 
 
@@ -1159,6 +1238,7 @@ def test_a_fetch_dry_run_only_reports(bare: FakeDocker) -> None:
     )
     report = "\n".join(lines)
     assert "lmsysorg/sglang:v0.5.23  to pull" in report
+    assert "alpine/socat:1.8.1.3  to pull" in report
     assert "jaredpalmer/kev-4b @ 591dcb5b  130.0 MB to download" in report
     assert "tiktoken/o200k_base.tiktoken  to download" in report
     assert "Model files to download: 8.3 GB; free on disk: 1000.0 GB" in report
@@ -1234,13 +1314,15 @@ def socket_of(docker: FakeDocker, name: str = "qwen3.5-9b") -> Path:
 
 
 def test_a_socket_server_has_no_network_port_or_token(docker: FakeDocker) -> None:
-    command = make_launcher(docker).command(server("qwen3.5-9b"))
+    found = service(make_launcher(docker), server("qwen3.5-9b"))
 
-    assert flag(command, "--network") == "none" and "-p" not in command
-    assert flag(command, "--uds") == "/run/aie/server.sock"
-    assert f"{socket_of(docker).parent}:/run/aie" in command
-    assert "HF_HUB_OFFLINE=1" in command and "HF_TOKEN" not in command
-    assert f"{SOCKET_LABEL}={socket_of(docker)}" in command and f"{PORT_LABEL}=" in command
+    assert found["network_mode"] == "none" and "ports" not in found
+    assert flag(found["command"], "--uds") == "/run/aie/server.sock"
+    assert f"{socket_of(docker).parent}:/run/aie" in found["volumes"]
+    assert found["environment"]["HF_HUB_OFFLINE"] == "1"
+    assert "HF_TOKEN" not in found["environment"]
+    assert found["labels"][SOCKET_LABEL] == str(socket_of(docker))
+    assert found["labels"][PORT_LABEL] == ""
 
 
 @pytest.mark.parametrize(
@@ -1254,25 +1336,27 @@ def test_a_socket_server_has_no_network_port_or_token(docker: FakeDocker) -> Non
 def test_asking_for_a_port_publishes_one_instead(
     docker: FakeDocker, kwargs: dict[str, Any], port: int
 ) -> None:
-    command = make_launcher(docker).command(server("qwen3.5-9b", **kwargs))
+    found = service(make_launcher(docker), server("qwen3.5-9b", **kwargs))
 
-    assert flag(command, "-p") == f"127.0.0.1:{port}:8000"
-    assert "--network" not in command and "--uds" not in command
-    assert "HF_TOKEN" not in command and f"{PORT_LABEL}={port}" in command
-    assert not any(a.startswith(SOCKET_LABEL) for a in command)
+    assert found["ports"] == [f"127.0.0.1:{port}:8000"]
+    assert found["network_mode"] == "bridge" and "--uds" not in found["command"]
+    assert "HF_TOKEN" not in found["environment"] and found["labels"][PORT_LABEL] == str(port)
+    assert SOCKET_LABEL not in found["labels"]
 
 
-def test_every_vllm_server_and_no_other_is_on_a_socket(docker: FakeDocker) -> None:
+def test_every_vllm_and_sglang_server_is_on_a_socket(docker: FakeDocker) -> None:
     launcher = make_launcher(docker)
 
     for name, entry in CATALOGUE.models.items():
-        command = launcher.command(server(name))
-        if entry.runtime == "vllm":
-            assert flag(command, "--network") == "none" and "-p" not in command, name
-            assert flag(command, "--uds") == "/run/aie/server.sock", name
-        else:
-            assert flag(command, "-p").startswith(f"127.0.0.1:{entry.port}:"), name
-            assert "--uds" not in command, name
+        document = yaml.safe_load(launcher.render(server(name)))
+        found = document["services"]["server"]
+        if entry.runtime == "llamacpp":
+            assert found["ports"][0].startswith(f"127.0.0.1:{entry.port}:"), name
+            assert "--uds" not in found["command"], name
+            continue
+        assert found["network_mode"] == "none" and "ports" not in found, name
+        assert ("bridge" in document["services"]) == (entry.runtime == "sglang"), name
+        assert ("--uds" in found["command"]) == (entry.runtime == "vllm"), name
 
 
 def test_an_unlisted_checkpoint_on_vllm_is_on_a_socket_too() -> None:
@@ -1313,7 +1397,7 @@ def test_a_socket_path_that_is_too_long_is_refused(docker: FakeDocker) -> None:
     launcher = make_launcher(docker, socket_dir="~/" + "s" * 100)
     with pytest.raises(LauncherError, match="too long for a socket"):
         launcher.up([server("qwen3.5-9b")])
-    assert not docker.server_calls()
+    assert not docker.started
 
 
 def test_a_socket_server_is_asked_on_its_socket(docker: FakeDocker) -> None:
@@ -1336,8 +1420,191 @@ def test_tcp_option_prints_a_command_with_a_port(capsys: pytest.CaptureFixture[s
     launcher = Launcher(None, memory=lambda: HostMemory(115.0, TOTAL), run=no_containers)
     assert main(["up", "qwen3.5-9b", "--tcp", "--dry-run"], launcher) == 0
     printed = capsys.readouterr().out
-    assert "-p 127.0.0.1:8000:8000" in printed and "--uds" not in printed
+    found = yaml.safe_load(printed)["services"]["server"]
+    assert found["ports"] == ["127.0.0.1:8000:8000"] and "--uds" not in found["command"]
 
 
 def no_containers(args: Sequence[str], **_: Any) -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess(list(args), 0, "", "")
+
+
+# --------------------------------------------------------------------------------------------
+# SGLang's sidecar
+# --------------------------------------------------------------------------------------------
+
+DECIDER = "aie-local-llm-kev-4b"
+SIDECAR = "aie-local-llm-kev-4b-bridge"
+
+
+def test_the_sidecar_can_only_pass_bytes_to_its_server(docker: FakeDocker) -> None:
+    launcher = make_launcher(docker)
+    decider = server("kev-4b")
+    found = service(launcher, decider)
+    bridge = service(launcher, decider, "bridge")
+    directory = docker.sockets / "kev-4b"
+
+    # The server has no network, and does not see the socket.
+    assert found["network_mode"] == "none" and "ports" not in found
+    assert found["environment"]["SGLANG_HOST_IP"] == "127.0.0.1"
+    assert flag(found["command"], "--host") == "127.0.0.1"
+    assert not any("/run/aie" in volume for volume in found["volumes"])
+
+    assert bridge["network_mode"] == "service:server" and bridge["depends_on"] == ["server"]
+    assert bridge["volumes"] == [f"{directory}:/run/aie"]
+    assert bridge["image"] == decider.bridge_image and "@sha256:" in bridge["image"]
+    assert bridge["user"] == found["user"] == f"{os.getuid()}:{os.getgid()}"
+    assert bridge["read_only"] and bridge["cap_drop"] == ["ALL"]
+    assert bridge["security_opt"] == ["no-new-privileges:true"] and bridge["mem_limit"] == "256m"
+    assert not {"gpus", "environment", "ports", "ipc"} & set(bridge)
+    listen, connect = bridge["command"]
+    assert listen.startswith("UNIX-LISTEN:/run/aie/server.sock,fork")
+    assert {"mode=600", "max-children=1024", "backlog=1024"} <= set(listen.split(","))
+    assert connect == "TCP:127.0.0.1:30000"
+    # One model, not two.
+    assert bridge["labels"] == {BRIDGE_LABEL: DECIDER} and NAME_LABEL not in bridge["labels"]
+
+
+def test_sglang_on_a_port_has_no_sidecar(docker: FakeDocker) -> None:
+    text = make_launcher(docker).render(server("kev-4b", options=ON_A_PORT))
+    assert list(yaml.safe_load(text)["services"]) == ["server"]
+    assert "SGLANG_HOST_IP" not in text
+
+
+def test_up_starts_a_server_and_its_sidecar_as_one_model(docker: FakeDocker) -> None:
+    said: list[str] = []
+    launcher = make_launcher(docker, echo=said.append)
+    launcher.up([server("kev-4b")])
+
+    assert list(docker.containers) == [DECIDER, SIDECAR]
+    assert docker.containers[SIDECAR].network == f"container:id-{DECIDER}"
+    assert [c.model_name for c in launcher.containers()] == ["kev-4b"]
+    assert [row.name for row in launcher.account().rows] == ["kev-4b"]
+    assert any("without a network" in line for line in said)
+
+
+def test_the_compose_file_is_private(docker: FakeDocker) -> None:
+    launcher = make_launcher(docker)
+    launcher.up([server("kev-4b")], wait=False)
+    path = launcher.compose_path(server("kev-4b"))
+
+    assert path == docker.home / ".cache/aie-local-llm-compose/kev-4b.yaml"
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+    assert ["compose", "-f", str(path), "up", "-d"] in docker.calls
+
+
+def test_a_dry_run_writes_no_file(docker: FakeDocker) -> None:
+    assert main(["up", "kev-4b", "--dry-run"], make_launcher(docker)) == 0
+    assert not (docker.home / ".cache/aie-local-llm-compose").exists()
+
+
+def test_a_value_cannot_change_the_file_or_be_expanded(docker: FakeDocker) -> None:
+    awkward = 'a: "b" $HOME ${X} # c'
+    wanted = dataclasses.replace(server("qwen3.5-9b"), extra_args=["--x", awkward])
+    command = service(make_launcher(docker), wanted)["command"]
+    # Compose turns "$$" back into "$".
+    assert flag(command, "--x").replace("$$", "$") == awkward
+    assert "$HOME" not in flag(command, "--x").replace("$$", "")
+
+
+@pytest.mark.parametrize("fault", ["sidecar exited", "sidecar elsewhere"])
+def test_up_removes_a_server_whose_sidecar_is_not_beside_it(docker: FakeDocker, fault: str) -> None:
+    if fault == "sidecar exited":
+        docker.sidecar_state = "exited"
+    else:
+        plain = docker._compose
+
+        def elsewhere(path: Path) -> tuple[int, str]:
+            done = plain(path)
+            docker.containers[SIDECAR].network = "bridge"
+            return done
+
+        docker._compose = elsewhere  # type: ignore[method-assign]
+    with pytest.raises(LauncherError, match="sidecar is not running beside it"):
+        make_launcher(docker).up([server("kev-4b")])
+    assert not docker.containers
+
+
+def test_a_failed_compose_reports_its_last_lines_and_leaves_nothing(docker: FakeDocker) -> None:
+    docker.compose_error = "could not select device driver"
+    with pytest.raises(LauncherError, match="could not select device driver"):
+        make_launcher(docker).up([server("kev-4b")])
+    assert not docker.containers and not make_launcher(docker).queue.tickets()
+
+
+def test_down_stops_and_removes_both(docker: FakeDocker) -> None:
+    launcher = make_launcher(docker)
+    launcher.up([server("kev-4b")])
+    assert launcher.down(["kev-4b"]) == [DECIDER]
+    assert not docker.containers
+    stopped = [c[1] for c in docker.calls if c[0] == "stop"]
+    assert stopped == [DECIDER, SIDECAR]
+
+
+def test_the_log_of_a_server_that_exits_is_reported_and_its_sidecar_removed(
+    docker: FakeDocker,
+) -> None:
+    launcher = make_launcher(docker, ready=not_ready)
+    launcher.up([server("kev-4b")], wait=False)
+    docker.exit_on_logs, docker.log = True, "ValueError: not enough memory\n"
+    with pytest.raises(LauncherError, match="not enough memory"):
+        launcher.wait(DECIDER, str(docker.sockets / "kev-4b/server.sock"))
+    # The server stays, with its log.
+    assert list(docker.containers) == [DECIDER]
+
+
+@pytest.mark.parametrize("command", ["status", "down"])
+def test_a_sidecar_left_behind_is_removed(docker: FakeDocker, command: str) -> None:
+    launcher = make_launcher(docker)
+    launcher.up([server("kev-4b")])
+    del docker.containers[DECIDER]  # removed by hand
+    assert main([command, *(["all"] if command == "down" else [])], launcher) == 0
+    assert not docker.containers
+
+
+def test_a_sidecar_still_being_started_is_left_alone(docker: FakeDocker) -> None:
+    docker.containers[DECIDER] = FakeContainer(state="created")
+    docker.containers[SIDECAR] = FakeContainer({BRIDGE_LABEL: DECIDER}, state="created")
+    assert make_launcher(docker).sweep() == []
+    assert len(docker.containers) == 2
+
+
+def test_a_stopped_server_is_replaced_by_the_next_start(docker: FakeDocker) -> None:
+    launcher = make_launcher(docker)
+    launcher.up([server("kev-4b")])
+    docker.containers[DECIDER].state = "exited"  # the sidecar is still running
+    launcher.up([server("kev-4b")])
+    assert [c.state for c in docker.containers.values()] == ["running", "running"]
+    assert len(docker.started) == 2
+
+
+def test_a_stopped_server_does_not_hold_up_other_launches(docker: FakeDocker) -> None:
+    launcher = make_launcher(docker)
+    launcher.up([server("embed-8b")])
+    docker.containers[EMBED].state = "exited"
+    # Nothing answers for it, which must not be taken for a model that is still loading.
+    waiting = make_launcher(docker, alive=lambda at: False, sleep=pytest.fail)
+    waiting.up([server("embed-1b")], wait=False)
+    assert len(docker.started) == 2
+
+
+def test_wait_does_not_wait_for_a_stopped_server(
+    docker: FakeDocker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    launcher = make_launcher(docker)
+    launcher.up([server("embed-8b")])
+    docker.containers[EMBED].state = "exited"
+    assert main(["wait", "all"], launcher) == 1
+    assert "nothing to wait for" in capsys.readouterr().err
+
+
+def test_the_sidecars_image_is_needed_and_fetched(bare: FakeDocker) -> None:
+    decider = server("kev-4b")
+    launcher = make_launcher(bare)
+    launcher.fetch([decider])
+    bare.pulled.discard(str(decider.bridge_image))
+    assert launcher.missing(decider) == "its image is not on this machine"
+    # On a port there is no sidecar to need it.
+    assert launcher.missing(server("kev-4b", options=ON_A_PORT)) is None
+    launcher.fetch([decider])
+    assert launcher.missing(decider) is None

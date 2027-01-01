@@ -1,0 +1,56 @@
+# vLLM: one container. With a socket it has no network; otherwise one loopback port.
+name: "aie-local-llm-embed-8b-nvfp4"
+
+services:
+  server:
+    container_name: "aie-local-llm-embed-8b-nvfp4"
+    image: "vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
+    pull_policy: never
+    gpus: all
+    ipc: host
+    user: "1000:1000"
+    network_mode: none
+    environment:
+      USER: "user"
+      HF_HUB_OFFLINE: "1"
+      HOME: /tmp
+      HF_HOME: /hf-cache
+    volumes:
+      - "/home/user/.cache/huggingface:/hf-cache"
+      - "/home/user/.cache/aie-local-llm:/tmp/.cache"
+      - "/home/user/.cache/aie-local-llm-sockets/embed-8b-nvfp4:/run/aie"
+    command:
+      - "nvidia/Nemotron-3.5-Embed-8B-NVFP4"
+      - "--served-model-name"
+      - "nvidia/Nemotron-3.5-Embed-8B-NVFP4"
+      - "--max-model-len"
+      - "32768"
+      - "--gpu-memory-utilization"
+      - "0.148"
+      - "--revision"
+      - "4b87b4556ec5320fe8fec698c2f56c8dbd3c2040"
+      - "--tokenizer-revision"
+      - "4b87b4556ec5320fe8fec698c2f56c8dbd3c2040"
+      - "--dtype"
+      - "bfloat16"
+      - "--compilation-config"
+      - "{\"compile_mm_encoder\":true}"
+      - "--chat-template-content-format"
+      - "openai"
+      - "--runner"
+      - "pooling"
+      - "--limit-mm-per-prompt"
+      - "{\"image\":1}"
+      - "--pooler-config"
+      - "{\"seq_pooling_type\":\"MEAN\",\"use_activation\":true}"
+      - "--uds"
+      - "/run/aie/server.sock"
+    labels:
+      "aie-local-llm.name": "embed-8b-nvfp4"
+      "aie-local-llm.model": "nvidia/Nemotron-3.5-Embed-8B-NVFP4"
+      "aie-local-llm.role": "embed"
+      "aie-local-llm.runtime": "vllm"
+      "aie-local-llm.port": ""
+      "aie-local-llm.gpu-gib": "18"
+      "aie-local-llm.host-gib": "4.5"
+      "aie-local-llm.socket": "/home/user/.cache/aie-local-llm-sockets/embed-8b-nvfp4/server.sock"

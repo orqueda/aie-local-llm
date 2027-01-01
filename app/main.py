@@ -37,6 +37,7 @@ def _lifecycle() -> Lifecycle:
         echo=logger.info,
         started_by=STARTED_BY,
         socket_dir=catalogue.socket_dir,
+        compose_dir=catalogue.compose_dir,
     )
     return Lifecycle(catalogue, launcher, note=get_registry().note)
 

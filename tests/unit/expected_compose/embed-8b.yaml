@@ -1,0 +1,50 @@
+# vLLM: one container. With a socket it has no network; otherwise one loopback port.
+name: "aie-local-llm-embed-8b"
+
+services:
+  server:
+    container_name: "aie-local-llm-embed-8b"
+    image: "vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
+    pull_policy: never
+    gpus: all
+    ipc: host
+    user: "1000:1000"
+    network_mode: none
+    environment:
+      USER: "user"
+      HF_HUB_OFFLINE: "1"
+      HOME: /tmp
+      HF_HOME: /hf-cache
+    volumes:
+      - "/home/user/.cache/huggingface:/hf-cache"
+      - "/home/user/.cache/aie-local-llm:/tmp/.cache"
+      - "/home/user/.cache/aie-local-llm-sockets/embed-8b:/run/aie"
+    command:
+      - "nvidia/Nemotron-3.5-Embed-8B-BF16"
+      - "--served-model-name"
+      - "nvidia/Nemotron-3.5-Embed-8B-BF16"
+      - "--max-model-len"
+      - "32768"
+      - "--gpu-memory-utilization"
+      - "0.2055"
+      - "--revision"
+      - "a9e9f4e2bcfbebc07bfc37f415e90ec88e3ed894"
+      - "--tokenizer-revision"
+      - "a9e9f4e2bcfbebc07bfc37f415e90ec88e3ed894"
+      - "--dtype"
+      - "bfloat16"
+      - "--compilation-config"
+      - "{\"compile_mm_encoder\":true}"
+      - "--chat-template-content-format"
+      - "openai"
+      - "--uds"
+      - "/run/aie/server.sock"
+    labels:
+      "aie-local-llm.name": "embed-8b"
+      "aie-local-llm.model": "nvidia/Nemotron-3.5-Embed-8B-BF16"
+      "aie-local-llm.role": "embed"
+      "aie-local-llm.runtime": "vllm"
+      "aie-local-llm.port": ""
+      "aie-local-llm.gpu-gib": "25"
+      "aie-local-llm.host-gib": "4.5"
+      "aie-local-llm.socket": "/home/user/.cache/aie-local-llm-sockets/embed-8b/server.sock"

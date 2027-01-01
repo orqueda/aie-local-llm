@@ -1,0 +1,51 @@
+# vLLM: one container. With a socket it has no network; otherwise one loopback port.
+name: "aie-local-llm-gemma-4-26b"
+
+services:
+  server:
+    container_name: "aie-local-llm-gemma-4-26b"
+    image: "vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34"
+    pull_policy: never
+    gpus: all
+    ipc: host
+    user: "1000:1000"
+    network_mode: none
+    environment:
+      USER: "user"
+      HF_HUB_OFFLINE: "1"
+      HOME: /tmp
+      HF_HOME: /hf-cache
+    volumes:
+      - "/home/user/.cache/huggingface:/hf-cache"
+      - "/home/user/.cache/aie-local-llm:/tmp/.cache"
+      - "/home/user/.cache/aie-local-llm-sockets/gemma-4-26b:/run/aie"
+    command:
+      - "nvidia/Gemma-4-26B-A4B-NVFP4"
+      - "--served-model-name"
+      - "nvidia/Gemma-4-26B-A4B-NVFP4"
+      - "--max-model-len"
+      - "32768"
+      - "--gpu-memory-utilization"
+      - "0.2466"
+      - "--revision"
+      - "a19cfe00be84568a6867111c9a68c9c44fdcffe6"
+      - "--tokenizer-revision"
+      - "a19cfe00be84568a6867111c9a68c9c44fdcffe6"
+      - "--dtype"
+      - "bfloat16"
+      - "--reasoning-parser"
+      - "gemma4"
+      - "--tool-call-parser"
+      - "gemma4"
+      - "--enable-auto-tool-choice"
+      - "--uds"
+      - "/run/aie/server.sock"
+    labels:
+      "aie-local-llm.name": "gemma-4-26b"
+      "aie-local-llm.model": "nvidia/Gemma-4-26B-A4B-NVFP4"
+      "aie-local-llm.role": "chat"
+      "aie-local-llm.runtime": "vllm"
+      "aie-local-llm.port": ""
+      "aie-local-llm.gpu-gib": "30"
+      "aie-local-llm.host-gib": "8"
+      "aie-local-llm.socket": "/home/user/.cache/aie-local-llm-sockets/gemma-4-26b/server.sock"

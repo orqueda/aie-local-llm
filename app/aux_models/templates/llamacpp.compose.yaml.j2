@@ -1,0 +1,25 @@
+# llama.cpp: one container on one loopback port. The model file is read from the read-only cache.
+name: {{ container }}
+
+services:
+  server:
+    container_name: {{ container }}
+    image: {{ image }}
+    pull_policy: never
+    gpus: all
+    user: {{ user }}
+    network_mode: bridge
+    ports:
+      - {{ "127.0.0.1:" ~ port ~ ":" ~ inside_port }}
+    environment:
+      HOME: /tmp
+    volumes:
+      - {{ hf_cache ~ ":/hf:ro" }}
+    command:
+{% for argument in command %}
+      - {{ argument }}
+{% endfor %}
+    labels:
+{% for key, value in labels.items() %}
+      {{ key }}: {{ value }}
+{% endfor %}

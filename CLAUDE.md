@@ -8,7 +8,8 @@ Serve open-weight models locally on an NVIDIA DGX Spark (aarch64, unified GPU/CP
 
 - Python 3.13, with dependencies and environments managed by **uv** (`uv.lock` is committed)
 - FastAPI gateway (`app/`), Streamlit test UI (`ui/`)
-- Engines in Docker: started by the launcher in `app/aux_models/`; `docker/<engine>/run.sh` scripts wrap it
+- Engines in Docker: started by the launcher in `app/aux_models/`, from the Compose templates in `app/aux_models/templates/`; `docker/<engine>/run.sh` scripts wrap it
+- What each model runs is recorded in `tests/unit/expected_compose/`; after an intended change, rewrite with `UPDATE_EXPECTED=1 uv run pytest tests/unit/test_compose.py` and read the diff
 - Pydantic models for configuration and for the API's request and response shapes
 - Configuration in YAML under `config/` (`models.yaml`). Never hard-code a model, engine URL, or port in code.
 

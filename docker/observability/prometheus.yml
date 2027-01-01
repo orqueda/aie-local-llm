@@ -13,8 +13,9 @@ scrape_configs:
     static_configs:
       - targets: ["127.0.0.1:9100"]
 
-  # A server on a Unix socket (every vLLM model) has no port: the gateway passes its metrics on. One
-  # started with --tcp is read the same way.
+  # A server on a Unix socket (every vLLM and SGLang model) has no port: the gateway passes its metrics
+  # on. One started with --tcp is read the same way. llama.cpp is left out: its server exports metrics
+  # only when started with --metrics.
   - job_name: model-servers-via-gateway
     static_configs:
       - {targets: ["127.0.0.1:9100"], labels: {model: qwen3.5-9b, __metrics_path__: /metrics/qwen3.5-9b}}
@@ -23,6 +24,8 @@ scrape_configs:
       - {targets: ["127.0.0.1:9100"], labels: {model: qwen3.8-27b, __metrics_path__: /metrics/qwen3.8-27b}}
       - {targets: ["127.0.0.1:9100"], labels: {model: qwen3.8-27b-long, __metrics_path__: /metrics/qwen3.8-27b-long}}
       - {targets: ["127.0.0.1:9100"], labels: {model: qwen2.5-3b-lmcache, __metrics_path__: /metrics/qwen2.5-3b-lmcache}}
+      - {targets: ["127.0.0.1:9100"], labels: {model: qwen2.5-3b-sglang, __metrics_path__: /metrics/qwen2.5-3b-sglang}}
+      - {targets: ["127.0.0.1:9100"], labels: {model: kev-4b, __metrics_path__: /metrics/kev-4b}}
       - {targets: ["127.0.0.1:9100"], labels: {model: embed-8b, __metrics_path__: /metrics/embed-8b}}
       - {targets: ["127.0.0.1:9100"], labels: {model: embed-8b-nvfp4, __metrics_path__: /metrics/embed-8b-nvfp4}}
       - {targets: ["127.0.0.1:9100"], labels: {model: embed-1b, __metrics_path__: /metrics/embed-1b}}
@@ -32,9 +35,3 @@ scrape_configs:
       - {targets: ["127.0.0.1:9100"], labels: {model: rerank-1b, __metrics_path__: /metrics/rerank-1b}}
       - {targets: ["127.0.0.1:9100"], labels: {model: rerank-1b-nvfp4, __metrics_path__: /metrics/rerank-1b-nvfp4}}
       - {targets: ["127.0.0.1:9100"], labels: {model: parse, __metrics_path__: /metrics/parse}}
-
-  # llama.cpp is left out: its server exports metrics only when started with --metrics.
-  - job_name: model-servers
-    static_configs:
-      - {targets: ["127.0.0.1:8003"], labels: {model: kev-4b}}
-      - {targets: ["127.0.0.1:30000"], labels: {model: qwen2.5-3b-sglang}}

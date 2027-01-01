@@ -1,8 +1,10 @@
 """Start, watch and stop the model containers.
 
-Every container started here carries labels, ``aie-local-llm.name`` among them, with the memory it
-was planned with. A server either publishes its port on 127.0.0.1 only, or has no network at all and
-listens on a Unix socket in a directory of its own.
+What runs for a model is a Compose file, rendered from its engine's template (``compose.py``). Every
+server started from one carries labels, ``aie-local-llm.name`` among them, with the memory it was
+planned with. A server either publishes its port on 127.0.0.1 only, or has no network at all and is
+reached on a Unix socket in a directory of its own. A stopped server keeps its container, and so its
+log, until the next start or ``down``.
 
 ``fetch`` pulls and downloads what a model needs, and is the only step that does. A start takes what
 is on this machine: no image is pulled, the server runs with access to Hugging Face turned off and
@@ -31,7 +33,9 @@ from typing import Protocol
 
 import httpx
 
-from app.aux_models.config import Server, flag_args
+from app.aux_models import compose
+from app.aux_models.compose import BRIDGE_LABEL, BRIDGE_SUFFIX, SOCKET_NAME, has_bridge
+from app.aux_models.config import Server
 from app.aux_models.hub import Hub, HubError, HuggingFaceHub, Repo
 from app.aux_models.memory import Account, HostMemory, Need, Row, container_usage, read_memory
 from app.aux_models.queue import Queue, Ticket
@@ -54,11 +58,8 @@ STARTED_LABEL = f"{LABEL}.started-by"
 RUNTIME_LABEL = f"{LABEL}.runtime"
 # The benchmark reads the served template from here.
 TEMPLATE_DIR = REPO_ROOT / "docker/nemotron-rerank/.generated"
-# Where each runtime listens inside its container.
-_INSIDE_PORT = {"vllm": 8000, "sglang": 30000, "llamacpp": 8080}
-# Where a server with a socket finds its directory inside the container.
-_SOCKET_INSIDE = "/run/aie"
-_SOCKET_NAME = "server.sock"
+# The states of a container that is not running and will not be.
+GONE = ("exited", "dead")
 # The longest path a Unix socket can have, in bytes.
 _SOCKET_PATH_MAX = 107
 # How much of a failed server's log is read, and how much of one of its lines is reported.
@@ -120,8 +121,8 @@ class Log(Protocol):
 class FollowedLog:
     """What a command prints, kept in a file as it arrives.
 
-    ``--rm`` removes a failed container together with its log, so the log has to be followed
-    while the server starts.
+    A server's log is followed while it starts, so that it is there even if something else removes
+    the container.
     """
 
     def __init__(self, args: Sequence[str]) -> None:
@@ -236,6 +237,7 @@ class Launcher:
         clock: Callable[[], float] = time.monotonic,
         started_by: str | None = None,
         socket_dir: str = "~/.cache/aie-local-llm-sockets",
+        compose_dir: str = "~/.cache/aie-local-llm-compose",
         hub: Hub | None = None,
         disk_free: Callable[[Path], int] = free_bytes,
     ) -> None:
@@ -243,6 +245,7 @@ class Launcher:
         self.cache_dir = self._expand(cache_dir) if cache_dir else None
         self.hf_cache = self.home / ".cache/huggingface"
         self.socket_dir = self._expand(socket_dir)
+        self.compose_dir = self._expand(compose_dir)
         self.template_dir = template_dir
         self.reserve_gib = reserve_gib
         self.queue = Queue((self.cache_dir or self.home / ".cache/aie-local-llm") / "queue")
@@ -267,12 +270,14 @@ class Launcher:
     def _docker(self, *args: str, show: bool = False) -> str:
         proc = self._run(["docker", *args], show=show)
         if proc.returncode != 0:
-            detail = (proc.stderr or "").strip()[:500]
+            detail = (proc.stderr or "").strip()
+            # Compose prints its progress first and the error last.
+            detail = detail[-500:] if args[0] == "compose" else detail[:500]
             raise LauncherError(f"docker {args[0]} failed: {detail}")
         return proc.stdout or ""
 
     # ------------------------------------------------------------------------------------------
-    # Building the command
+    # Describing what to run
     # ------------------------------------------------------------------------------------------
 
     def _as_user(self) -> list[str]:
@@ -325,13 +330,13 @@ class Launcher:
         fraction = _fraction(server.gpu_gib, memory.gpu_total)
         return dataclasses.replace(server, gpu_memory_utilization=fraction)
 
-    def _labels(self, server: Server) -> list[str]:
+    def _labels(self, server: Server) -> dict[str, str]:
         labels = {
             NAME_LABEL: server.name,
             MODEL_LABEL: server.served_model,
             ROLE_LABEL: server.role,
             RUNTIME_LABEL: server.runtime,
-            PORT_LABEL: "" if server.unix_socket else server.port,
+            PORT_LABEL: "" if server.unix_socket else str(server.port),
             GPU_LABEL: f"{server.gpu_gib:g}",
             HOST_LABEL: f"{server.host_gib:g}",
         }
@@ -339,7 +344,7 @@ class Launcher:
             labels[SOCKET_LABEL] = str(self.socket_path(server))
         if self.started_by:
             labels[STARTED_LABEL] = self.started_by
-        return [arg for key, value in labels.items() for arg in ("--label", f"{key}={value}")]
+        return labels
 
     def _fetch_command(self, server: Server) -> str:
         args = server.fetch_args or (server.name,)
@@ -355,111 +360,61 @@ class Launcher:
         return found[0]
 
     def socket_path(self, server: Server) -> Path:
-        return self.socket_dir / server.name / _SOCKET_NAME
+        return self.socket_dir / server.name / SOCKET_NAME
 
     def _where(self, server: Server) -> int | str:
         return str(self.socket_path(server)) if server.unix_socket else server.port
 
-    def command(self, server: Server) -> list[str]:
-        """The ``docker run`` arguments for this server."""
+    def render(self, server: Server) -> str:
+        """The Compose file for this server; nothing is started or written."""
         server = self.sized(server)
-        head = ["run", "-d", "--rm", "--name", server.container, *self._labels(server)]
-        head += ["--gpus", "all", "--pull", "never"]
-        if server.unix_socket:
-            publish = ["--network", "none"]
-        else:
-            publish = ["-p", f"127.0.0.1:{server.port}:{_INSIDE_PORT[server.runtime]}"]
+        host = compose.Host(
+            uid=os.getuid(),
+            gid=os.getgid(),
+            user=getpass.getuser(),
+            hf_cache=self.hf_cache,
+            cache_dir=self.cache_dir,
+            template_dir=self.template_dir,
+            socket_dir=self.socket_path(server).parent,
+        )
+        args = self._engine_args(server)
+        return compose.render(server, host, command=args, labels=self._labels(server))
+
+    def _engine_args(self, server: Server) -> list[str]:
+        """The engine's command line, with what it has to be told about this machine."""
         if server.runtime == "llamacpp":
-            return [*head, *publish, *self._llamacpp(server)]
-
-        mounts: list[str] = []
-        if self.cache_dir:
-            mounts += ["-v", f"{self.cache_dir}:/tmp/.cache"]
-        if server.chat_template:
-            mounts += ["-v", f"{self.template_dir}:/templates:ro"]
-        listen: list[str] = []
-        if server.unix_socket:
-            mounts += ["-v", f"{self.socket_path(server).parent}:{_SOCKET_INSIDE}"]
-            listen = ["--uds", f"{_SOCKET_INSIDE}/{_SOCKET_NAME}"]
-        options = [
-            *head,
-            "--ipc=host",
-            *publish,
-            "-e",
-            f"USER={getpass.getuser()}",
-            *[arg for key, value in server.env.items() for arg in ("-e", f"{key}={value}")],
-            "-e",
-            "HF_HUB_OFFLINE=1",
-            *self._as_user(),
-            *mounts,
-        ]
-        if server.entrypoint:
-            options += ["--entrypoint", server.entrypoint]
-        build = self._sglang if server.runtime == "sglang" else self._vllm
-        return [*options, server.image, *build(server), *server.extra_args, *listen]
-
-    def _vllm(self, server: Server) -> list[str]:
-        flags = ["--served-model-name", server.model]
-        flags += ["--max-model-len", str(server.max_model_len)]
-        flags += ["--gpu-memory-utilization", str(server.gpu_memory_utilization)]
-        if server.max_num_seqs:
-            flags += ["--max-num-seqs", str(server.max_num_seqs)]
-        if server.revision:
-            flags += ["--revision", server.revision, "--tokenizer-revision", server.revision]
-            if server.flags.get("--trust-remote-code"):
-                flags += ["--code-revision", server.revision]
-        flags += flag_args(server.flags)
-        if server.chat_template:
-            flags += ["--chat-template", f"/templates/{self.template_name(server)}"]
+            path = self._gguf_path(server).relative_to(self.hf_cache)
+            return compose.llamacpp_args(server, model_file=f"/hf/{path}")
+        if server.runtime == "sglang":
+            return compose.sglang_args(server, mem_fraction=self._sglang_fraction(server))
+        draft = None
         if server.draft_tokens:
             revision = self._cached_revision(server) or "<revision>"
             path = self._draft_dir(server, revision).relative_to(self.hf_cache)
-            config = (
-                f'{{"method":"dflash","model":"/hf-cache/{path}",'
-                f'"num_speculative_tokens":{server.draft_tokens}}}'
-            )
-            flags += ["--speculative-config", config]
-        return [*server.command, server.model, *flags]
+            draft = f"/hf-cache/{path}"
+        template = self.template_name(server) if server.chat_template else None
+        return compose.vllm_args(server, chat_template=template, draft=draft)
 
-    def _sglang(self, server: Server) -> list[str]:
-        args = ["python3", "-m", "sglang.launch_server", "--model-path", server.model]
-        args += ["--host", "0.0.0.0", "--port", str(_INSIDE_PORT["sglang"])]
-        args += ["--context-length", str(server.max_model_len)]
-        fraction = server.gpu_memory_utilization
-        if fraction is None:
-            assert server.gpu_gib is not None  # sized
-            free = self._memory().free_as_measured(server.startup_gib)
-            # All of it where that is not enough, as with --force.
-            fraction = _fraction(server.gpu_gib, free) if server.gpu_gib < free else "1"
-        args += ["--mem-fraction-static", fraction]
-        if server.revision:
-            args += ["--revision", server.revision]
-        return args + flag_args(server.flags)
+    def _sglang_fraction(self, server: Server) -> str:
+        if server.gpu_memory_utilization is not None:
+            return server.gpu_memory_utilization
+        assert server.gpu_gib is not None  # sized
+        free = self._memory().free_as_measured(server.startup_gib)
+        # All of it where that is not enough, as with --force.
+        return _fraction(server.gpu_gib, free) if server.gpu_gib < free else "1"
 
-    def _llamacpp(self, server: Server) -> list[str]:
-        """Options, image and arguments; the model file is read from the read-only cache."""
-        path = self._gguf_path(server).relative_to(self.hf_cache)
-        return [
-            "--user",
-            f"{os.getuid()}:{os.getgid()}",
-            "-e",
-            "HOME=/tmp",
-            "-v",
-            f"{self.hf_cache}:/hf:ro",
-            server.image,
-            "--host",
-            "0.0.0.0",
-            "--port",
-            str(_INSIDE_PORT["llamacpp"]),
-            "--model",
-            f"/hf/{path}",
-            "--alias",
-            server.served_model,
-            "--ctx-size",
-            str(server.max_model_len),
-            *flag_args(server.flags),
-            *server.extra_args,
-        ]
+    def compose_path(self, server: Server) -> Path:
+        return self.compose_dir / f"{server.name}.yaml"
+
+    def _write_compose(self, server: Server) -> Path:
+        path = self.compose_path(server)
+        text = self.render(server)
+        self.compose_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.compose_dir.chmod(0o700)
+        path.touch(mode=0o600)
+        path.chmod(0o600)
+        path.write_text(text)
+        return path
 
     # ------------------------------------------------------------------------------------------
     # Preparing what the server needs
@@ -467,6 +422,10 @@ class Launcher:
 
     def _image_present(self, image: str) -> bool:
         return self._run(["docker", "image", "inspect", image], show=False).returncode == 0
+
+    def _images(self, server: Server) -> list[str]:
+        bridge = [str(server.bridge_image)] if has_bridge(server) else []
+        return [server.image, *bridge]
 
     def _template_made(self, server: Server) -> bool:
         target = self.template_dir / self.template_name(server)
@@ -562,7 +521,7 @@ class Launcher:
 
     def missing(self, server: Server) -> str | None:
         """What a start lacks on this machine; ``None`` if nothing."""
-        if not self._image_present(server.image):
+        if not all(self._image_present(image) for image in self._images(server)):
             return "its image is not on this machine"
         if server.runtime == "llamacpp":
             try:
@@ -621,10 +580,9 @@ class Launcher:
             return f"  {kind:8}  {what}  {state}"
 
         lines = [f"{server.name}: {server.description}"]
-        image = server.image.split("@")[0]
-        lines.append(
-            row("image", image, "present" if self._image_present(server.image) else "to pull")
-        )
+        for image in self._images(server):
+            state = "present" if self._image_present(image) else "to pull"
+            lines.append(row("image", image.split("@")[0], state))
         for repo in self._repos(server):
             if repo not in sizes:
                 sizes[repo] = self.hub.to_download(repo)
@@ -640,9 +598,10 @@ class Launcher:
         return lines
 
     def _fetch_server(self, server: Server) -> None:
-        if not self._image_present(server.image):
-            self.echo(f"Pulling {server.image}...")
-            self._docker("pull", server.image, show=True)
+        for image in self._images(server):
+            if not self._image_present(image):
+                self.echo(f"Pulling {image}...")
+                self._docker("pull", image, show=True)
         for repo in self._repos(server):
             self.hub.download(repo)
         if base := self._adapter_base(server):
@@ -754,7 +713,7 @@ class Launcher:
         ``before`` leaves out the launches queued at that number or later.
         """
         rows = []
-        containers = [c for c in self.containers() if c.state not in ("exited", "dead")]
+        containers = [c for c in self.containers() if c.state not in GONE]
         for container in containers:
             gpu, host = self._usage(container.name)
             rows.append(
@@ -796,11 +755,43 @@ class Launcher:
     # up, wait, down, status
     # ------------------------------------------------------------------------------------------
 
-    def _exists(self, name: str) -> bool:
-        return bool(self._docker("ps", "-aq", "--filter", f"name=^{name}$").strip())
+    def _state(self, name: str) -> str:
+        """Docker's state of the container of this name; empty if there is none."""
+        return self._docker(
+            "ps", "-a", "--filter", f"name=^{name}$", "--format", "{{.State}}"
+        ).strip()
+
+    def _remove(self, container: str) -> None:
+        """Stop and remove a server and its sidecar, whichever of them there are."""
+        for name in (container, container + BRIDGE_SUFFIX):
+            state = self._state(name)
+            if not state:
+                continue
+            if state not in (*GONE, "created"):
+                self._docker("stop", name)
+            self._docker("rm", "-f", name)
+
+    def sweep(self) -> list[str]:
+        """Remove sidecars whose server is not running; return their names.
+
+        A sidecar outlives a server that crashed or was stopped by hand.
+        """
+        fields = ["{{.Names}}", "{{.State}}", f'{{{{.Label "{BRIDGE_LABEL}"}}}}']
+        out = self._docker(
+            "ps", "-a", "--filter", f"label={BRIDGE_LABEL}", "--format", "\t".join(fields)
+        )
+        removed = []
+        for line in out.splitlines():
+            name, state, server = line.split("\t")
+            # One that a start has created but not yet started is left alone.
+            if state == "created" or self._state(server) not in ("", *GONE):
+                continue
+            self._docker("rm", "-f", name)
+            removed.append(name)
+        return removed
 
     def _refuse_if_taken(self, server: Server) -> None:
-        if self._exists(server.container):
+        if self._state(server.container) not in ("", *GONE):
             raise LauncherError(
                 f"{server.container} already exists; stop it first (down, or bash docker/stop.sh)"
             )
@@ -829,6 +820,7 @@ class Launcher:
         for server in servers:
             self._refuse_if_taken(server)
         self._refuse_if_missing(servers)
+        self.sweep()
         servers = [self.sized(s) for s in servers]
         for warning in [w for s in servers for w in s.warnings]:
             self.echo(warning)
@@ -862,7 +854,11 @@ class Launcher:
         said = ""
         while True:
             ahead = [t.name for t in self.queue.tickets() if t.number < ticket.number]
-            loading = [c.model_name for c in self.containers() if self.state(c) == "loading"]
+            loading = [
+                c.model_name
+                for c in self.containers()
+                if c.state not in (*GONE, "created") and self.state(c) == "loading"
+            ]
             if not ahead and not loading:
                 return
             holder = (loading or ahead)[0]
@@ -879,19 +875,27 @@ class Launcher:
 
     def _start(self, server: Server) -> None:
         self._refuse_if_taken(server)  # again: the wait may have been long
+        self._remove(server.container)  # what an earlier run left behind
         if server.unix_socket:
-            self._start_on_socket(server)
-            return
-        self._docker(*self.command(server))
+            self._prepare_socket(server)
+        path = self._write_compose(server)
+        try:
+            self._docker("compose", "-f", str(path), "up", "-d")
+            self._check_isolation(server)
+        except LauncherError:
+            self._remove(server.container)
+            raise
+        if server.unix_socket:
+            self.echo(
+                f"Started {server.container} without a network, on {self.socket_path(server)} "
+                f"({server.served_model})"
+            )
+        else:
+            self.echo(
+                f"Started {server.container} on 127.0.0.1:{server.port} ({server.served_model})"
+            )
 
-        published = self._docker("port", server.container).split()
-        hosts = [p for p in published if ":" in p]
-        if not hosts or any(not p.startswith("127.0.0.1:") for p in hosts):
-            self._docker("stop", server.container)
-            raise LauncherError(f"stopped {server.container}: published beyond loopback: {hosts}")
-        self.echo(f"Started {server.container} on 127.0.0.1:{server.port} ({server.served_model})")
-
-    def _start_on_socket(self, server: Server) -> None:
+    def _prepare_socket(self, server: Server) -> None:
         path = self.socket_path(server)
         if len(os.fsencode(path)) > _SOCKET_PATH_MAX:
             raise LauncherError(
@@ -902,17 +906,32 @@ class Launcher:
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
             directory.chmod(0o700)
         path.unlink(missing_ok=True)  # a stopped server leaves it, and vLLM will not replace it
-        self._docker(*self.command(server))
 
-        network = self._docker(
-            "inspect", "-f", "{{.HostConfig.NetworkMode}}", server.container
-        ).strip()
+    def _inspect(self, template: str, name: str) -> str:
+        return self._docker("inspect", "-f", template, name).strip()
+
+    def _check_isolation(self, server: Server) -> None:
+        """Refuse a server that can be reached in any other way than the one asked for."""
+        if not server.unix_socket:
+            published = self._docker("port", server.container).split()
+            hosts = [p for p in published if ":" in p]
+            if not hosts or any(not p.startswith("127.0.0.1:") for p in hosts):
+                raise LauncherError(
+                    f"stopped {server.container}: published beyond loopback: {hosts}"
+                )
+            return
+        network = self._inspect("{{.HostConfig.NetworkMode}}", server.container)
         if network != "none":
-            self._docker("stop", server.container)
             raise LauncherError(f"stopped {server.container}: it has a network ({network})")
-        self.echo(
-            f"Started {server.container} without a network, on {path} ({server.served_model})"
-        )
+        if not has_bridge(server):
+            return
+        bridge = server.container + BRIDGE_SUFFIX
+        expected = "container:" + self._inspect("{{.Id}}", server.container)
+        shared = self._inspect("{{.HostConfig.NetworkMode}}", bridge)
+        if shared != expected or self._state(bridge) != "running":
+            raise LauncherError(
+                f"stopped {server.container}: its sidecar is not running beside it ({shared})"
+            )
 
     def wait(
         self, name: str, at: int | str, timeout_s: float = 600, interval_s: float = 5
@@ -938,7 +957,9 @@ class Launcher:
                     return seconds
                 running = self._docker("ps", "-q", "--filter", f"name=^{name}$").strip()
                 if not running:
-                    raise LauncherError(f"{name} exited before it was ready:\n{_why(log.read())}")
+                    why = _why(log.read())
+                    self.sweep()
+                    raise LauncherError(f"{name} exited before it was ready:\n{why}")
                 if time.time() - started > timeout_s:
                     raise LauncherError(
                         f"{name} is not ready after {timeout_s:.0f} s and is still starting. "
@@ -948,19 +969,17 @@ class Launcher:
             log.close()
 
     def down(self, names: Sequence[str] | None = None) -> list[str]:
-        """Stop this launcher's containers; return their names."""
+        """Stop and remove this launcher's containers; return the servers' names."""
         stopped = []
         for container in self.containers(names):
             self.echo(f"Stopping {container.name}...")
-            self._docker("stop", container.name)
-            for _ in range(60):  # --rm removes it shortly after it stops
-                if not self._exists(container.name):
-                    break
-                time.sleep(1)
+            self._remove(container.name)
             stopped.append(container.name)
+        self.sweep()
         return stopped
 
     def status(self) -> list[str]:
+        self.sweep()
         running = self.containers()
         if not running:
             return ["No model containers are running."]

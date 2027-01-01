@@ -1,0 +1,50 @@
+# vLLM: one container. With a socket it has no network; otherwise one loopback port.
+name: "aie-local-llm-qwen3.5-9b"
+
+services:
+  server:
+    container_name: "aie-local-llm-qwen3.5-9b"
+    image: "vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34"
+    pull_policy: never
+    gpus: all
+    ipc: host
+    user: "1000:1000"
+    network_mode: none
+    environment:
+      USER: "user"
+      HF_HUB_OFFLINE: "1"
+      HOME: /tmp
+      HF_HOME: /hf-cache
+    volumes:
+      - "/home/user/.cache/huggingface:/hf-cache"
+      - "/home/user/.cache/aie-local-llm:/tmp/.cache"
+      - "/home/user/.cache/aie-local-llm-sockets/qwen3.5-9b:/run/aie"
+    command:
+      - "Qwen/Qwen3.5-9B"
+      - "--served-model-name"
+      - "Qwen/Qwen3.5-9B"
+      - "--max-model-len"
+      - "32768"
+      - "--gpu-memory-utilization"
+      - "0.2877"
+      - "--revision"
+      - "c202236235762e1c871ad0ccb60c8ee5ba337b9a"
+      - "--tokenizer-revision"
+      - "c202236235762e1c871ad0ccb60c8ee5ba337b9a"
+      - "--dtype"
+      - "bfloat16"
+      - "--reasoning-parser"
+      - "qwen3"
+      - "--default-chat-template-kwargs"
+      - "{\"enable_thinking\":false}"
+      - "--uds"
+      - "/run/aie/server.sock"
+    labels:
+      "aie-local-llm.name": "qwen3.5-9b"
+      "aie-local-llm.model": "Qwen/Qwen3.5-9B"
+      "aie-local-llm.role": "chat"
+      "aie-local-llm.runtime": "vllm"
+      "aie-local-llm.port": ""
+      "aie-local-llm.gpu-gib": "35"
+      "aie-local-llm.host-gib": "5"
+      "aie-local-llm.socket": "/home/user/.cache/aie-local-llm-sockets/qwen3.5-9b/server.sock"

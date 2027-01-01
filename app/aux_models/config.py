@@ -56,6 +56,8 @@ class Server:
     """What follows ``fetch`` on the command line to download this server's files."""
     unix_socket: bool = False
     """On a Unix socket and without a network, rather than on ``port``."""
+    bridge_image: str | None = None
+    """The sidecar's image, for a server that cannot listen on a socket itself."""
     ignored: tuple[str, ...] = ()
     """Variables that were set but lost to a named model."""
     warnings: tuple[str, ...] = ()
@@ -217,6 +219,7 @@ def resolve(
         port=port or entry.port,
         unix_socket=unix_socket,
         image=image,
+        bridge_image=entry.bridge_image,
         model=entry.model,
         served_model=entry.served_model,
         revision=revision or entry.revision,

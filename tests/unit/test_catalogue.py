@@ -102,7 +102,10 @@ def test_every_model_can_start_on_request_but_only_when_asked() -> None:
     ("change", "message"),
     [
         ({"socket_dir": "~/.cache/aie-local-llm/sockets"}, "outside cache_dir"),
-        ({"models": {"kev-4b": {"unix_socket": True}}}, "for vLLM servers"),
+        ({"compose_dir": "~/.cache/aie-local-llm/compose"}, "compose_dir must be outside"),
+        ({"models": {"qwen3.8-27b-gguf": {"unix_socket": True}}}, "for vLLM and SGLang"),
+        ({"models": {"kev-4b": {"bridge_image": None}}}, "bridge_image pinned"),
+        ({"models": {"kev-4b": {"bridge_image": "alpine/socat:latest"}}}, "bridge_image pinned"),
     ],
 )
 def test_bad_socket_settings_are_rejected(change: dict[str, Any], message: str) -> None:
@@ -113,7 +116,9 @@ def test_bad_socket_settings_are_rejected(change: dict[str, Any], message: str) 
         Catalogue.model_validate(data | change)
 
 
-def test_the_vllm_models_are_the_ones_on_a_socket() -> None:
+def test_the_vllm_and_sglang_models_are_the_ones_on_a_socket() -> None:
     models = get_catalogue().models
     on_a_socket = {name for name, entry in models.items() if entry.unix_socket}
-    assert on_a_socket == {name for name, entry in models.items() if entry.runtime == "vllm"}
+    assert on_a_socket == {
+        name for name, entry in models.items() if entry.runtime in ("vllm", "sglang")
+    }

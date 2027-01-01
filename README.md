@@ -70,6 +70,9 @@ uv run python -m app.aux_models down embed-8b             # or: down all
 bash docker/stop.sh                                       # the same as down all
 ```
 
+Each model's containers are described by a Compose file, so Docker needs its Compose plugin, version 2.30
+or later.
+
 `up` returns when each model answers. A start takes a few minutes, longer the first time because kernels
 are compiled; follow it with `docker logs -f aie-local-llm-<name>`. If it takes longer than `--timeout`
 (600 seconds), the container keeps starting: `uv run python -m app.aux_models wait <name>` resumes waiting.
@@ -136,7 +139,7 @@ answers. All four can run at once if they fit.
 |---|---|---|
 | `docker/vllm/run.sh` | `Qwen/Qwen3.5-9B` (`qwen3.5-9b`) | a [Unix socket](#servers-without-a-network); `127.0.0.1:8000` with `--tcp` |
 | `docker/vllm-lmcache/run.sh` | `Qwen/Qwen2.5-3B-Instruct` (`qwen2.5-3b-lmcache`) | a Unix socket; `127.0.0.1:8001` with `--tcp` |
-| `docker/sglang/run.sh` | `Qwen/Qwen2.5-3B-Instruct` (`qwen2.5-3b-sglang`) | `127.0.0.1:30000` |
+| `docker/sglang/run.sh` | `Qwen/Qwen2.5-3B-Instruct` (`qwen2.5-3b-sglang`) | a Unix socket; `127.0.0.1:30000` with `--tcp` |
 | `docker/llamacpp/run.sh` | Qwen3.8-27B, 8-bit GGUF (`qwen3.8-27b-gguf`) | `127.0.0.1:8002` |
 
 ```bash
@@ -171,10 +174,20 @@ reproducible; override the `*_IMAGE` variable to try another build.
 
 ### Servers without a network
 
-Every vLLM model (`unix_socket: true`, set by the vLLM templates in `config/models.yaml`) starts with
-`--network none` and listens on a Unix socket, `~/.cache/aie-local-llm-sockets/<name>/server.sock`
+Every vLLM and SGLang model (`unix_socket: true`, set by their templates in `config/models.yaml`) starts
+with no network and is reached on a Unix socket, `~/.cache/aie-local-llm-sockets/<name>/server.sock`
 (`socket_dir`), in a directory only your user can enter. Nothing of the server is reachable over TCP, not
-even the ports the engine opens for itself. SGLang and llama.cpp servers publish a loopback port. In return:
+even the ports the engine opens for itself. llama.cpp servers publish a loopback port.
+
+vLLM listens on the socket itself. SGLang cannot, so it gets a second container,
+`aie-local-llm-<name>-bridge`: [`socat`](https://hub.docker.com/r/alpine/socat), sharing the server's
+network namespace, passing the socket's connections to the server's loopback port. It runs as your user,
+with a read-only file system and no capabilities, GPU or model cache. The two are one model to `status`,
+`check` and the gateway, and `down` stops both. They have to start together: if you restart the server by
+hand, restart the sidecar too, or it stays in the old namespace. `status` and `down` remove a sidecar whose
+server is no longer running.
+
+In return:
 
 - **The gateway is the way to it**, and has to run as the same user. For a client that needs a port (the
   benchmarks), `up NAME --tcp` or `bash docker/vllm/run.sh --tcp` publishes the entry's `port` on
@@ -186,33 +199,34 @@ even the ports the engine opens for itself. SGLang and llama.cpp servers publish
 
 ### Using Docker directly
 
-`--dry-run` prints the `docker run` command for a model without starting it (the memory check goes to
-standard error, so the output can be piped or pasted):
+What runs for a model is a Compose file, rendered from its engine's template in
+[`app/aux_models/templates/`](app/aux_models/templates/) with the settings of `config/models.yaml`. `up`
+writes it to `~/.cache/aie-local-llm-compose/<name>.yaml` (`compose_dir`). `--dry-run` prints it without
+starting or writing anything (the memory check goes to standard error, so the output can be piped):
 
 ```bash
-uv run python -m app.aux_models up qwen3.5-9b --dry-run
+uv run python -m app.aux_models up qwen3.5-9b --dry-run > qwen3.5-9b.yaml
 ```
 
-The command does only the start: it skips the memory check, the queue and the check that everything the
-model needs is here, so `fetch` it first.
-For a model on a Unix socket it also does not make the socket's directory, or remove the socket a stopped
-server left: `install -d -m 700 DIR && rm -f DIR/server.sock`, with `DIR` as in the command's `-v`.
-Before running it:
+`docker compose -f qwen3.5-9b.yaml up -d` does only the start: it skips the memory check, the queue and the
+check that everything the model needs is here, so `fetch` it first. For a model on a Unix socket it also
+does not make the socket's directory, or remove the socket a stopped server left:
+`install -d -m 700 DIR && rm -f DIR/server.sock`, with `DIR` as in the file's `volumes`. Before running it:
 
 ```bash
 mkdir -p ~/.cache/huggingface ~/.cache/aie-local-llm   # or Docker creates them as root
 ```
 
-The printed command labels the container, so `status`, `check` and `down` see it like any other. It runs
-with `--rm`: `docker stop aie-local-llm-<name>` also removes it, so to start it again, run the command
-again. `docker logs -f aie-local-llm-<name>` follows its log.
+The file labels the container, so `status`, `check` and `down` see it like any other. A server that stops or
+fails keeps its container, so `docker logs aie-local-llm-<name>` still shows why; `status` lists it as
+`exited`. The next `up` replaces it, and `down` removes it.
 
 ### Memory settings
 
 DGX Spark's CPU and GPU share one memory pool. `config/models.yaml` states each model's need in GiB
 (`gpu_gib`, `host_gib`), and the launcher turns `gpu_gib` into the server's memory fraction. vLLM's
 `--gpu-memory-utilization` is a fraction of the **whole machine's** memory; SGLang's `--mem-fraction-static`
-is a fraction of what is **free when it starts**, so a printed SGLang command is right only while the free
+is a fraction of what is **free when it starts**, so a printed SGLang file is right only while the free
 memory stays as it was. It measures after loading its own libraries, which the launcher allows for (`startup_gib`). Change the memory for one start with `--memory GIB` or the
 `*_GPU_MEMORY_UTILIZATION` variable (`SGLANG_MEM_FRACTION_STATIC` for `docker/sglang/run.sh`). llama.cpp
 allocates its KV cache up front, from its context length.
@@ -235,9 +249,8 @@ watch -n1 "awk '/MemTotal/{t=\$2}/MemAvailable/{a=\$2}END{printf \"Used: %.1f GB
 
 ### Hosting other models
 
-Embedders, rerankers, a document parser and a decision model (`kev-4b`) each run in their own container on
-their own container. Call them through the gateway. To call a server itself, use its socket (the vLLM
-ones, above) or its port (`kev-4b`, `127.0.0.1:8003`).
+Embedders, rerankers, a document parser and a decision model (`kev-4b`) each run in their own container.
+Call them through the gateway. To call a server itself, use its [socket](#servers-without-a-network).
 
 ```bash
 uv run python -m app.aux_models up embed-8b rerank-8b parse
@@ -258,8 +271,7 @@ has its own tutorial with a worked request/response:
   that is otherwise.
   After starting anything by hand, check `docker ps --format '{{.Names}} {{.Ports}}'` for `0.0.0.0` or
   `[::]`.
-- `HF_TOKEN` is passed to containers by name (`-e HF_TOKEN`), so its value does not appear in the
-  `docker run` command line.
+- No model server is given `HF_TOKEN`; only `fetch`, which runs on the host, uses it.
 - Engines run as your user (`--user $(id -u):$(id -g)`), not root, so files they write to the shared
   Hugging Face cache stay owned by you. The cache is mounted at `/hf-cache` (`HF_HOME`), and `HOME=/tmp`
   gives compile and JIT caches a writable place.
