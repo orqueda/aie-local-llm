@@ -20,9 +20,9 @@
 #   startup_gib  what a server takes before it measures the free memory (SGLang); part of host_gib
 # Figures marked "estimate" have not been measured at this size.
 #
-# "unix_socket: true" (vLLM only, set by every vLLM template) gives the server no network at all: it listens
-# on a socket that only your user can open, and the gateway is the way to it. "up --tcp" publishes the
-# entry's port instead.
+# "unix_socket: true" (set by every template that starts a model) gives the server no network at all: it
+# listens on a socket that only your user can open, and the gateway is the way to it. "up --tcp" publishes
+# the entry's port instead.
 # A server run elsewhere takes "base_url" and no runtime: the gateway routes to it, the launcher ignores it.
 # Ports: gateway 9100; chat and decision 8000-8009; embedding, reranking and parsing 8010-8019;
 # SGLang chat 30000.
@@ -233,7 +233,8 @@ models:
     model: Qwen/Qwen3.5-9B
     revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
     port: 8000
-    memory: {gpu_gib: 35, host_gib: 5}
+    # Its host memory has reached 6.1 GiB, swapped pages included.
+    memory: {gpu_gib: 35, host_gib: 6.5}
     flags:
       --reasoning-parser: qwen3
       --default-chat-template-kwargs: {enable_thinking: false}
@@ -265,8 +266,8 @@ models:
     model: nvidia/Gemma-4-26B-A4B-NVFP4
     revision: a19cfe00be84568a6867111c9a68c9c44fdcffe6
     port: 8004
-    # Measured beside qwen3.5-9b: 26.2 GPU + 6.5 host, with room for 7 requests of 32,768 tokens at once.
-    memory: {gpu_gib: 30, host_gib: 8, min_gpu_gib: 25}
+    # Measured beside qwen3.5-9b: 25.7 GPU + 6.5 host, with room for 6 requests of 32,768 tokens at once.
+    memory: {gpu_gib: 28, host_gib: 7, min_gpu_gib: 25}
     flags:
       # Thinking stays off unless a request turns it on.
       --reasoning-parser: gemma4

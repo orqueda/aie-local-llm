@@ -506,6 +506,25 @@ Raw results: `bench/results/gemma-4-26b-*.json`.
 - With 64 requests in flight on each, some close to the context limit, no request failed and memory did not
   grow. The system still had about 45 GiB available, and swap use did not change.
 
+## Two chat models at smaller sizes (January 2027)
+
+The same two models, `qwen3.5-9b` started with `--memory 33` and `gemma-4-26b` at its catalogue size of 28 GiB:
+vLLM 0.32.0, context 32,768, thinking off, each on its Unix socket.
+
+| Measure | `qwen3.5-9b` | `gemma-4-26b` |
+|:--|--:|--:|
+| Start until ready, one after the other | 192 s | 172 s |
+| KV cache, tokens | 307,000 | 215,000 |
+| Requests of 32,768 tokens at once | 9 | 6 |
+| GPU memory after the load (planned) | 29.6 GiB (33) | 25.7 GiB (28) |
+| Host memory after the load (planned) | 5.4 GiB (6.5) | 6.5 GiB (7) |
+| GPU + host, highest sample under load (planned) | 35.0 GiB (39.5) | 32.2 GiB (35) |
+
+- Both servers were loaded at once with 16 requests in flight on each and synthetic prompts: 48 requests of
+  about 900 to 960 tokens with 256 output tokens, then 16 of about 24,000 to 25,000 tokens with 512, which is
+  more than either KV cache holds at once. No request failed.
+- The system kept at least 47 GiB available, and swap use did not change.
+
 ## Qwen3.8-27B, running alone (December 2026)
 
 `qwen3.8-27b` at memory fraction 0.7, context 32,768, thinking off unless noted.

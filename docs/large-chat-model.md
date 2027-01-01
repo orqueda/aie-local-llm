@@ -7,12 +7,12 @@ under Apache 2.0.
 | Name | Port with `--tcp` | Model | Weights | Planned memory, GPU + host | Use it for |
 |:--|--:|:--|--:|--:|:--|
 | `gpt-oss-120b` | 8007 | [`openai/gpt-oss-120b`](https://huggingface.co/openai/gpt-oss-120b), MXFP4 | about 61 GiB | 75 + 10 GiB | the stronger model |
-| `gemma-4-26b` | 8004 | [`nvidia/Gemma-4-26B-A4B-NVFP4`](https://huggingface.co/nvidia/Gemma-4-26B-A4B-NVFP4) | about 18 GiB | 30 + 8 GiB | many requests at once (see below) |
+| `gemma-4-26b` | 8004 | [`nvidia/Gemma-4-26B-A4B-NVFP4`](https://huggingface.co/nvidia/Gemma-4-26B-A4B-NVFP4) | about 18 GiB | 28 + 7 GiB | many requests at once (see below) |
 | `qwen3.8-27b` | 8005 | [`nvidia/Qwen3.8-27B-NVFP4`](https://huggingface.co/nvidia/Qwen3.8-27B-NVFP4) | about 20 GiB | 34 + 8 GiB | a general model with tool calls |
 | `qwen3.8-27b-long` | 8006 | the same | about 20 GiB | 42 + 8 GiB | prompts up to 262,144 tokens |
 
 The Gemma figure has been measured at this size, running beside `qwen3.5-9b`
-([Benchmarking](benchmarking.md#two-chat-models-side-by-side-december-2026)). It leaves room for 7 requests
+([Benchmarking](benchmarking.md#two-chat-models-at-smaller-sizes-january-2027)). There it had room for 6 requests
 of 32,768 tokens at once, so give it more with `--memory` if many long requests arrive together. The other
 models have also started at these sizes and answered short requests; what they take under heavy load has
 not been measured. The single-model measurements in

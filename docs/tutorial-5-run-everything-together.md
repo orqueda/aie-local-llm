@@ -31,17 +31,20 @@ cd aie-local-llm
 uv run python -m app.aux_models check parse embed-8b rerank-8b qwen3.5-9b
 ```
 
-Together they need 113.4 GiB, a few more than a 128 GB DGX Spark has free, so the check says they do not
-fit. The difference is the reranker: it is planned at 29 GiB, what it takes for requests of 64 pairs. With
-all four busy as in step 2 it peaked at about 22 GB, so for this mix plan it at 22 GiB, which brings the total to
-106.4 GiB:
+Together they need 114.9 GiB, more than a 128 GB DGX Spark has free, so the check says they do not
+fit. Two figures come down for this mix. The reranker is planned at 29 GiB, what it takes for requests of 64
+pairs; with all four busy as in step 2 it peaked at about 22 GB, so plan it at 22 GiB. The chat model gets
+33 GiB instead of 35, which leaves its KV cache less room. The total is then 105.9 GiB:
 
 ```bash
 uv run python -m app.aux_models up parse embed-8b
 uv run python -m app.aux_models up rerank-8b --memory 22
-uv run python -m app.aux_models up qwen3.5-9b
+uv run python -m app.aux_models up qwen3.5-9b --memory 33
 uv run python -m app.aux_models status
 ```
+
+Started after the other three, the chat model had room for 12 requests of the full 32,768 tokens at once. That
+number varies with what else is going on as it loads: started first, at the same 33 GiB, it had room for 9.
 
 Keep the reranker's requests small in this setup: requests of 64 pairs can take it to about 28 GiB, more
 than it is planned at here. To send those, stop another model first.
@@ -76,25 +79,25 @@ nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv   # pe
 cat /proc/meminfo | awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}END{printf "Used: %.1f GB / %.1f GB\n",(t-a)/1048576,t/1048576}'   # box-wide total
 ```
 
-Measured on a DGX Spark with a desktop session and an editor open (6.5 GiB in use and no swap before the
-first start), with the settings of step 1. "Under load" means all four services busy at the same time for 4
-minutes: batches of 64 passages to the embedder and of 32 pairs to the reranker, with some inputs of about
-24,000 tokens, 32 pages in flight to the parser, and 64 chat requests in flight.
+Measured on a DGX Spark with a desktop session and an editor open (6.3 GiB in use and 2.1 GiB already in swap
+before the first start), with the settings of step 1. "Under load" means all four services busy at the same time
+for 4 minutes: batches of 64 passages to the embedder and of 32 pairs to the reranker, with some inputs of about
+20,000 tokens, 32 pages in flight to the parser, and 64 chat requests in flight, some of about 20,000 tokens.
 
 | Service | GPU memory at rest | Peak with all four under load |
 |:--|--:|--:|
-| Parser | 3.2 GB | 3.6 GB |
-| Embedder | 17.1 GB | 25.8 GB |
-| Reranker | 17.1 GB | 22.2 GB |
-| Chat LLM | 34.0 GB | 34.6 GB |
-| **Sum of the four** | **71.4 GB** | **86.1 GB** |
-| **Box-wide, `/proc/meminfo`** | **90.6 of 121.7 GB** | **103.3 of 121.7 GB** |
+| Parser | 3.9 GB | 4.6 GB |
+| Embedder | 17.1 GB | 23.7 GB |
+| Reranker | 17.1 GB | 21.7 GB |
+| Chat LLM | 32.9 GB | 33.6 GB |
+| **Sum of the four** | **71.0 GB** | **83.6 GB** |
+| **Box-wide, `/proc/meminfo`** | **91.0 of 121.7 GB** | **101.6 of 121.7 GB** |
 
 GPU figures are `nvidia-smi`'s MiB / 1,000, as in [Benchmarking](benchmarking.md). The `/proc/meminfo` command
 above divides by 1,024 twice, so its "GB" is GiB, which is why the two totals are not directly comparable.
 
-That leaves **about 31 GiB free at rest and 18 GiB under load**. No request failed. The reranker has reached a
-higher peak on its own, with requests of 64 pairs (28.8 GB); if it did that here, about 12 GiB would remain.
+That leaves **about 31 GiB free at rest and 20 GiB under load**. No request failed. The reranker has reached a
+higher peak on its own, with requests of 64 pairs (28.8 GB); if it did that here, about 13 GiB would remain.
 That last figure is an estimate, not a measurement. Image inputs, the other checkpoints and runs longer than a
 few minutes were not load-tested.
 
@@ -108,14 +111,14 @@ rest, both started and grew under load as far as they do at `0.3`. To make room,
 **Two things that `nvidia-smi --query-compute-apps` alone won't show you:**
 
 1. **Summing its rows undercounts the real total.** The engines also use ordinary host memory, and so does
-   everything else on the box: above, `/proc/meminfo` rose by 84 GiB from before the first start to all four
-   at rest, about 14 GiB more than the four GPU rows together. Trust the `/proc/meminfo` number for real
+   everything else on the box: above, `/proc/meminfo` rose by 85 GiB from before the first start to all four
+   at rest, about 15 GiB more than the four GPU rows together. Trust the `/proc/meminfo` number for real
    headroom.
 2. **Watch swap, not just "used."** `free -g`'s `swap` row and `vmstat 1`'s `si`/`so` columns (swap in/out,
-   KB/s) tell you whether the box is under pressure. In the run above, swap rose from 0 to 3.9 GiB while the
-   four started and to 7.3 GiB under load. It then stayed there, with next to nothing swapping in or out and
-   all four containers healthy: idle parts of the server processes had been paged out. A one-off step like
-   that is different from swap that keeps growing: if it does, stop a service.
+   KB/s) tell you whether the box is under pressure. In the run above, swap rose from 2.1 to 4.6 GiB while the
+   four started and to 7.3 GiB under load. With the load over, next to nothing was swapping in or out and all
+   four containers were still running: idle parts of the server processes had been paged out. A one-off step
+   like that is different from swap that keeps growing: if it does, stop a service.
 
 If you swap in a bigger chat model (such as `qwen3.8-27b`), run `check` with its name and repeat this
 measurement — its footprint is a different shape (less raw weight, more room used by KV cache at a given

@@ -768,7 +768,7 @@ def test_a_model_that_does_not_fit_is_not_started(docker: FakeDocker) -> None:
     with pytest.raises(LauncherError) as refused:
         short_of(docker, 40, usage=lambda name: (20.0, 4.0)).up([server("gemma-4-26b")])
     message = str(refused.value)
-    assert "gemma-4-26b needs 38.0 GiB (30 GPU + 8 host): does not fit" in message
+    assert "gemma-4-26b needs 35.0 GiB (28 GPU + 7 host): does not fit" in message
     assert "down embed-8b" in message and "--force" in message
     assert len(docker.started) == started
     assert not make_launcher(docker).queue.tickets()
@@ -780,17 +780,17 @@ def test_force_starts_it_anyway(docker: FakeDocker) -> None:
 
 
 def test_several_models_are_checked_together_before_any_starts(docker: FakeDocker) -> None:
-    # 40 and 38 GiB each fit into 80 less the reserve; together they do not.
-    with pytest.raises(LauncherError, match="need 78.0 GiB"):
+    # 41.5 and 35 GiB each fit into 80 less the reserve; together they do not.
+    with pytest.raises(LauncherError, match="need 76.5 GiB"):
         short_of(docker, 80).up([server("qwen3.5-9b"), server("gemma-4-26b")])
     assert not docker.started
 
 
 def test_growth_still_due_counts_against_a_new_model(docker: FakeDocker) -> None:
     make_launcher(docker).up([server("qwen3.5-9b")])
-    # It holds 10 of its 40 GiB, so 30 of the 60 available are spoken for.
+    # It holds 10 of its 41.5 GiB, so 31.5 of the 60 available are spoken for.
     launcher = short_of(docker, 60, usage=lambda name: (8.0, 2.0))
-    with pytest.raises(LauncherError, match="short by 16.0 GiB"):
+    with pytest.raises(LauncherError, match="short by 14.5 GiB"):
         launcher.up([server("gemma-4-26b")])
     full = short_of(docker, 60, usage=lambda name: (35.0, 5.0))
     full.up([server("gemma-4-26b")])
@@ -802,10 +802,10 @@ def test_check_lists_what_holds_memory_and_gives_the_verdict(docker: FakeDocker)
     launcher.queue.directory.mkdir(parents=True, exist_ok=True)
     launcher.queue.join("parse", 4.9, 4)
     report = "\n".join(launcher.check([server("gemma-4-26b")]))
-    assert re.search(r"qwen3.5-9b\s+running\s+40.0\s+35.0\s+5.0", report)
+    assert re.search(r"qwen3.5-9b\s+running\s+41.5\s+35.0\s+6.5", report)
     assert re.search(r"parse\s+queued\s+8.9\s+0.0\s+-", report)
-    assert re.search(r"= free for a new model\s+23.1", report)
-    assert "short by 14.9 GiB" in report and "down qwen3.5-9b" in report
+    assert re.search(r"= free for a new model\s+21.6", report)
+    assert "short by 13.4 GiB" in report and "down qwen3.5-9b" in report
 
 
 # --------------------------------------------------------------------------------------------
