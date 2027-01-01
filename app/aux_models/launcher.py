@@ -351,13 +351,16 @@ class Launcher:
         return shlex.join(["uv", "run", "python", "-m", "app.aux_models", "fetch", *args])
 
     def _gguf_path(self, server: Server) -> Path:
-        found = sorted(self._repo_dir(server.model).glob(f"snapshots/*/{server.gguf}"))
-        if not found:
+        assert server.gguf is not None
+        revision = self._cached_revision(server)
+        path = self._snapshot(server.model, revision) / server.gguf if revision else None
+        if path is None or not path.is_file():
+            what = f"{server.model} @ {revision[:8]}" if revision else server.model
             raise LauncherError(
-                f"{server.gguf} from {server.model} is not in the Hugging Face cache; fetch it "
+                f"{server.gguf} from {what} is not in the Hugging Face cache; fetch it "
                 f"first:\n  {self._fetch_command(server)}"
             )
-        return found[0]
+        return path
 
     def socket_path(self, server: Server) -> Path:
         return self.socket_dir / server.name / SOCKET_NAME

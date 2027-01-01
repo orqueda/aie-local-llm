@@ -79,6 +79,10 @@ Setup: one DGX Spark (GB10, 128 GB unified memory, 273 GB/s), images pinned as i
 memory fraction 0.35 for vLLM and SGLang (about 42 GB of the pool), thinking off unless noted, seed 1234.
 Cold load means the model files were evicted from the page cache first.
 
+The llama.cpp rows were measured with b12199 and the GGUF files published at the time. The catalogue now
+runs a newer llama.cpp and a newer upload of the Q8_0 file (`config/models.yaml`), which have not been
+benchmarked.
+
 Single-stream decode is bounded by memory bandwidth divided by the weight size: about 9-10 tokens/s
 for the 8-bit variants and 12-14 tokens/s for the 4-bit ones.
 

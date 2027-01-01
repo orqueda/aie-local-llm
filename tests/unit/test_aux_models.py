@@ -612,6 +612,20 @@ def test_llamacpp_command_reads_the_cached_file(docker: FakeDocker) -> None:
     assert flag(command, "--ctx-size") == "8192" and flag(command, "--flash-attn") == "on"
 
 
+def test_llamacpp_runs_the_pinned_revision_of_the_file(docker: FakeDocker) -> None:
+    wanted = server("qwen3.8-27b-gguf")
+    cache_gguf(docker.home, revision="0000")  # sorts before the pinned one
+    command = service(make_launcher(docker), wanted)["command"]
+    assert f"/snapshots/{wanted.revision}/" in flag(command, "--model")
+
+
+def test_llamacpp_file_of_another_revision_does_not_count(docker: FakeDocker) -> None:
+    forget(docker, "ggml-org/Qwen3.8-27B-GGUF")
+    cache_gguf(docker.home, revision="0000")
+    with pytest.raises(LauncherError, match="@ 04022f64 is not in the Hugging Face cache"):
+        make_launcher(docker).render(server("qwen3.8-27b-gguf"))
+
+
 def test_llamacpp_file_that_is_not_downloaded_is_reported(docker: FakeDocker) -> None:
     forget(docker, "ggml-org/Qwen3.8-27B-GGUF")
     with pytest.raises(LauncherError, match="fetch qwen3.8-27b-gguf"):

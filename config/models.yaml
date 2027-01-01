@@ -153,7 +153,7 @@ templates:
     role: chat
     kind: chat
     runtime: llamacpp
-    image: ghcr.io/ggml-org/llama.cpp:server-cuda13-b12199@sha256:19c9cdce4b2c28945e8eb5e10643a4d90876e918140210e18aebfc4ea7909536
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda13-v1.2.0@sha256:bc70737abfc6ff7cdd487a561bd09489452158d5a283b5d1323ce0b112331b7a
     # The total across all slots; llama.cpp allocates the whole KV cache at the start.
     max_model_len: 8192
     env_prefix: LLAMACPP_
@@ -320,6 +320,8 @@ models:
     extends: llamacpp-chat
     description: Qwen3.8-27B as an 8-bit GGUF file on llama.cpp.
     model: ggml-org/Qwen3.8-27B-GGUF
+    # Merged tensor layout: needs llama.cpp from after 2026-11-12 (the image above does).
+    revision: 04022f64f79dd60cc01a1916a0021683f6bf5a06
     gguf: Qwen3.8-27B-Q8_0.gguf
     port: 8002
     memory: {gpu_gib: 32, host_gib: 4}  # estimate

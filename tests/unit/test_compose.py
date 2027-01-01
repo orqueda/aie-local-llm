@@ -33,7 +33,7 @@ def render(name: str, monkeypatch: pytest.MonkeyPatch) -> str:
         home = Path(directory).resolve()
         if entry.gguf:
             repo = f"models--{entry.model.replace('/', '--')}"
-            snapshot = home / f".cache/huggingface/hub/{repo}/snapshots/0000"
+            snapshot = home / f".cache/huggingface/hub/{repo}/snapshots/{entry.revision}"
             snapshot.mkdir(parents=True)
             (snapshot / entry.gguf).touch()
         launcher = Launcher(
