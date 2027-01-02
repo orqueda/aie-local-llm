@@ -24,6 +24,9 @@ services:
       HF_HUB_OFFLINE: "1"
       HOME: /tmp
       HF_HOME: /hf-cache
+{% if cache %}
+      LMCACHE_TRACK_USAGE: "false"
+{% endif %}
     volumes:
       - {{ hf_cache ~ ":/hf-cache" }}
 {% if cache_dir %}
@@ -47,3 +50,39 @@ services:
 {% for key, value in labels.items() %}
       {{ key }}: {{ value }}
 {% endfor %}
+{% if cache %}
+
+  # An LMCache server, which keeps KV caches in host memory. It runs in the server's network
+  # namespace and listens on loopback only. The two start together: a restarted server gets a new
+  # namespace, and this one stays in the old.
+  cache:
+    container_name: {{ cache }}
+    image: {{ image }}
+    pull_policy: never
+    # It copies KV caches to and from the server's GPU memory, which takes the host's IPC namespace.
+    gpus: all
+    ipc: host
+    network_mode: "service:server"
+    depends_on:
+      - server
+    user: {{ user }}
+    # No restart policy: one restarted within seconds of a crash goes unnoticed by the server, and then
+    # refuses everything it is sent. Left stopped, the server goes on with its own cache alone.
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    environment:
+      USER: {{ username }}
+      HF_HUB_OFFLINE: "1"
+      HOME: /tmp
+      LMCACHE_TRACK_USAGE: "false"
+    entrypoint:
+      - lmcache
+    command:
+{% for argument in cache_command %}
+      - {{ argument }}
+{% endfor %}
+    labels:
+      {{ sidecar_label }}: {{ container }}
+{% endif %}

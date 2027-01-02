@@ -24,7 +24,11 @@ SOCKET_INSIDE = "/run/aie"
 SOCKET_NAME = "server.sock"
 # A sidecar is named after its server's container and labelled with it.
 BRIDGE_SUFFIX = "-bridge"
-BRIDGE_LABEL = "aie-local-llm.bridge-of"
+CACHE_SUFFIX = "-cache"
+SIDECAR_SUFFIXES = (BRIDGE_SUFFIX, CACHE_SUFFIX)
+SIDECAR_LABEL = "aie-local-llm.sidecar-of"
+# Where an LMCache server listens, on the loopback address it shares with its server.
+CACHE_PORT = 5555
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,32 @@ def has_bridge(server: Server) -> bool:
     return server.unix_socket and server.runtime == "sglang"
 
 
+def sidecars(server: Server) -> list[str]:
+    """The names of the containers that run beside this server's."""
+    suffixes = [BRIDGE_SUFFIX] if has_bridge(server) else []
+    suffixes += [CACHE_SUFFIX] if server.cache_server else []
+    return [server.container + suffix for suffix in suffixes]
+
+
+def _cache_connector() -> str:
+    """vLLM's setting for keeping KV caches in the LMCache server beside it."""
+    server = {"lmcache.mp.host": "tcp://localhost", "lmcache.mp.port": CACHE_PORT}
+    config = {
+        "kv_connector": "LMCacheMPConnector",
+        "kv_role": "kv_both",
+        "kv_connector_extra_config": server,
+    }
+    return json.dumps(config, separators=(",", ":"))
+
+
+def cache_args(server: Server) -> list[str]:
+    """What follows ``lmcache`` in the command of the LMCache server."""
+    assert server.cache_server is not None
+    args = ["server", "--host", "localhost", "--port", str(CACHE_PORT)]
+    args += ["--l1-size-gb", f"{server.cache_server.l1_gib:g}", "--eviction-policy", "LRU"]
+    return [*args, "--chunk-size", str(server.cache_server.chunk_size)]
+
+
 def vllm_args(server: Server, *, chat_template: str | None, draft: str | None) -> list[str]:
     """``chat_template`` is a file name; ``draft`` the draft model's path in the container."""
     flags = ["--served-model-name", server.model]
@@ -59,6 +89,8 @@ def vllm_args(server: Server, *, chat_template: str | None, draft: str | None) -
         if server.flags.get("--trust-remote-code"):
             flags += ["--code-revision", server.revision]
     flags += flag_args(server.flags)
+    if server.cache_server:
+        flags += ["--kv-transfer-config", _cache_connector()]
     if chat_template:
         flags += ["--chat-template", f"/templates/{chat_template}"]
     if draft:
@@ -127,7 +159,9 @@ def render(server: Server, host: Host, *, command: Sequence[str], labels: Mappin
         image=server.image,
         bridge=server.container + BRIDGE_SUFFIX,
         bridge_image=server.bridge_image,
-        bridge_label=BRIDGE_LABEL,
+        sidecar_label=SIDECAR_LABEL,
+        cache=server.container + CACHE_SUFFIX if server.cache_server else None,
+        cache_command=cache_args(server) if server.cache_server else [],
         port=server.port,
         inside_port=INSIDE_PORT[server.runtime],
         user=f"{host.uid}:{host.gid}",

@@ -121,15 +121,23 @@ Observations:
   `enable_thinking`, not the OpenAI-style `reasoning_effort` field, so there's no evidence vLLM
   actually honors it for this model.
 - The upstream `vllm/vllm-openai:v0.32.0` image already includes LMCache 0.5.6, so
-  `docker/vllm-lmcache/run.sh` uses it directly. With Qwen3.8 (hybrid attention), the LMCache connector
-  fails at startup with `Failed to promote local KV cache specs to one unified type`, also with
-  `--disable-hybrid-kv-cache-manager`. vLLM's built-in prefix caching still works for this model.
-- **Answers changed when LMCache gave a KV cache back** (`qwen2.5-3b-lmcache`, January 2027, 32 prompts of about
-  3,100 tokens, temperature 0). After other requests had pushed the prompts out of vLLM's own cache, plain vLLM
-  recomputed them and matched its first answers exactly (32 of 32 over 30 tokens). With LMCache, which loaded
-  them from host memory instead, none matched, and the first token's log probability moved by 0.2 at the median.
-  The text still read normally. The cause is not known: check answers before relying on this connector. At the
-  entry's default memory vLLM's cache holds about twice what LMCache's 20 GB does, so such loads are rare.
+  `docker/vllm-lmcache/run.sh` uses it directly, as two containers: vLLM, and an LMCache server
+  (`lmcache server`) that vLLM reaches with `LMCacheMPConnector`.
+- **Do not use LMCache's in-process connector (`LMCacheConnectorV1`) with this vLLM.** It starts and answers, but
+  what it loads back is wrong ([LMCache issue 4463](https://github.com/LMCache/LMCache/issues/4463); the
+  project is [deprecating in-process mode](https://github.com/LMCache/LMCache/issues/6156)). In a test with
+  `qwen2.5-3b-lmcache` (32 prompts of about 3,100 tokens, temperature 0), none of the answers loaded from it
+  matched the first ones over 30 tokens, though the text still read normally. With Qwen3.8 it fails at startup
+  (the table's LMCache row).
+- **Caches loaded from the LMCache server are exact** (January 2027). 32 prompts of 3,080 tokens were answered
+  from vLLM's own cache, pushed out of it by other requests, and answered again from LMCache: all 32 gave the same
+  tokens and log probabilities over 30 tokens. Both caches reuse 3,072 tokens of such a prompt, so the two runs
+  compute the same part. Where the reused lengths differ, answers can differ slightly, as they can between any two
+  runs that batch the work differently.
+- **Qwen3.8-27B also works with the LMCache server**, with a chunk size that is a multiple of its block of 784
+  tokens (`cache_server.chunk_size`; the default of 256 stops vLLM at startup). 32 of 32 prompts loaded from it
+  matched the ones computed. Its cached state is large: a 40 GiB cache kept fewer than 128 prompts of 3,080 tokens.
+  No entry in `config/models.yaml` sets this up.
 - NVIDIA's NGC vLLM container loads the same weights about 7x faster (20 s vs 143 s) and is ready 90 s
   sooner; at runtime it matches upstream vLLM.
 - With 250K-token prompts, vLLM's TTFT is 350 s (FP8) and 312 s (NVFP4).

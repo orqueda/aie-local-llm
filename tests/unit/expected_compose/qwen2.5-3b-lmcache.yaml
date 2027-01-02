@@ -12,12 +12,10 @@ services:
     network_mode: none
     environment:
       USER: "user"
-      "LMCACHE_CHUNK_SIZE": "256"
-      "LMCACHE_LOCAL_CPU": "True"
-      "LMCACHE_MAX_LOCAL_CPU_SIZE": "20"
       HF_HUB_OFFLINE: "1"
       HOME: /tmp
       HF_HOME: /hf-cache
+      LMCACHE_TRACK_USAGE: "false"
     volumes:
       - "/home/user/.cache/huggingface:/hf-cache"
       - "/home/user/.cache/aie-local-llm:/tmp/.cache"
@@ -32,11 +30,15 @@ services:
       - "--max-model-len"
       - "4096"
       - "--gpu-memory-utilization"
-      - "0.4027"
+      - "0.2055"
+      - "--revision"
+      - "aa8e72537993ba99e69dfaafa59ed015b17504d1"
+      - "--tokenizer-revision"
+      - "aa8e72537993ba99e69dfaafa59ed015b17504d1"
       - "--dtype"
       - "bfloat16"
       - "--kv-transfer-config"
-      - "{\"kv_connector\":\"LMCacheConnectorV1\",\"kv_role\":\"kv_both\"}"
+      - "{\"kv_connector\":\"LMCacheMPConnector\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"lmcache.mp.host\":\"tcp://localhost\",\"lmcache.mp.port\":5555}}"
       - "--uds"
       - "/run/aie/server.sock"
     labels:
@@ -45,6 +47,48 @@ services:
       "aie-local-llm.role": "chat"
       "aie-local-llm.runtime": "vllm"
       "aie-local-llm.port": ""
-      "aie-local-llm.gpu-gib": "49"
-      "aie-local-llm.host-gib": "25"
+      "aie-local-llm.gpu-gib": "25"
+      "aie-local-llm.host-gib": "45"
       "aie-local-llm.socket": "/home/user/.cache/aie-local-llm-sockets/qwen2.5-3b-lmcache/server.sock"
+
+  # An LMCache server, which keeps KV caches in host memory. It runs in the server's network
+  # namespace and listens on loopback only. The two start together: a restarted server gets a new
+  # namespace, and this one stays in the old.
+  cache:
+    container_name: "aie-local-llm-qwen2.5-3b-lmcache-cache"
+    image: "vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34"
+    pull_policy: never
+    # It copies KV caches to and from the server's GPU memory, which takes the host's IPC namespace.
+    gpus: all
+    ipc: host
+    network_mode: "service:server"
+    depends_on:
+      - server
+    user: "1000:1000"
+    # No restart policy: one restarted within seconds of a crash goes unnoticed by the server, and then
+    # refuses everything it is sent. Left stopped, the server goes on with its own cache alone.
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    environment:
+      USER: "user"
+      HF_HUB_OFFLINE: "1"
+      HOME: /tmp
+      LMCACHE_TRACK_USAGE: "false"
+    entrypoint:
+      - lmcache
+    command:
+      - "server"
+      - "--host"
+      - "localhost"
+      - "--port"
+      - "5555"
+      - "--l1-size-gb"
+      - "40"
+      - "--eviction-policy"
+      - "LRU"
+      - "--chunk-size"
+      - "256"
+    labels:
+      "aie-local-llm.sidecar-of": "aie-local-llm-qwen2.5-3b-lmcache"

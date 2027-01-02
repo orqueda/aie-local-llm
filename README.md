@@ -142,8 +142,13 @@ answers. All four can run at once if they fit.
 | `docker/sglang/run.sh` | `Qwen/Qwen2.5-3B-Instruct` (`qwen2.5-3b-sglang`) | a Unix socket; `127.0.0.1:30000` with `--tcp` |
 | `docker/llamacpp/run.sh` | Qwen3.8-27B, 8-bit GGUF (`qwen3.8-27b-gguf`) | a Unix socket; `127.0.0.1:8002` with `--tcp` |
 
-The LMCache setup is for trying the connector: in [one test](docs/benchmarking.md), answers changed when a KV
-cache was loaded back from it.
+`qwen2.5-3b-lmcache` also keeps its KV cache in host memory, in an LMCache server: a second container
+(`aie-local-llm-qwen2.5-3b-lmcache-cache`) from the same image, in the model's network namespace and reachable
+only from there. `up` and `down` treat the two as one model, and `status` says if the LMCache server is down; the
+model then goes on with vLLM's own cache, and `down` followed by `up` brings the server back.
+`LMCACHE_MAX_LOCAL_CPU_SIZE` sets its size in GiB (40 by default). vLLM's share is set low (25 GiB), so the
+LMCache server holds about twice what vLLM's own cache does and prompts do come back from it. With more for vLLM
+(`--memory`), raise the LMCache size too.
 
 ```bash
 uv run python -m app.aux_models fetch qwen3.5-9b   # about 19 GB, once

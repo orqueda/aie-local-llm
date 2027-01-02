@@ -95,7 +95,8 @@ templates:
     flags:
       --dtype: bfloat16
 
-  # vLLM with the LMCache KV-cache connector; the pinned image includes LMCache.
+  # vLLM with its KV cache also kept in an LMCache server, which runs beside it from the same image.
+  # Not LMCache's in-process connector: with this vLLM, caches it loads back are wrong.
   lmcache-chat:
     auto_start: true
     role: chat
@@ -109,12 +110,8 @@ templates:
     command: [serve]
     flags:
       --dtype: bfloat16
-      --kv-transfer-config: {kv_connector: LMCacheConnectorV1, kv_role: kv_both}
-    # A variable of the same name in the environment replaces the value here.
-    env:
-      LMCACHE_CHUNK_SIZE: "256"
-      LMCACHE_LOCAL_CPU: "True"
-      LMCACHE_MAX_LOCAL_CPU_SIZE: "20"
+    # l1_gib is the cache in host memory. LMCACHE_MAX_LOCAL_CPU_SIZE in the environment replaces it.
+    cache_server: {l1_gib: 40, chunk_size: 256}
 
   sglang-chat:
     auto_start: true
@@ -310,15 +307,18 @@ models:
     extends: lmcache-chat
     description: Qwen2.5-3B on vLLM with the LMCache KV-cache connector.
     model: Qwen/Qwen2.5-3B-Instruct
+    revision: aa8e72537993ba99e69dfaafa59ed015b17504d1
     port: 8001
-    # The LMCache cache in host memory is counted in host_gib. Measured under load: 48.1 GiB of GPU
-    # memory and 23.6 on the host.
-    memory: {gpu_gib: 49, host_gib: 25}
+    # vLLM's share is kept small so that the LMCache server holds about twice what vLLM's own cache
+    # does, and is loaded from. The server and its cache are counted in host_gib. Measured under load:
+    # 24.2 GiB of GPU memory and 44.3 on the host.
+    memory: {gpu_gib: 25, host_gib: 45}
 
   qwen2.5-3b-sglang:
     extends: sglang-chat
     description: Qwen2.5-3B on SGLang.
     model: Qwen/Qwen2.5-3B-Instruct
+    revision: aa8e72537993ba99e69dfaafa59ed015b17504d1
     port: 30000
     # Measured under load: up to 52 GiB of GPU memory and 4.9 on the host. What SGLang allocates beside
     # its pool is counted in host_gib.

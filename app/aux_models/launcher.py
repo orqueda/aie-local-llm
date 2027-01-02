@@ -34,7 +34,14 @@ from typing import Protocol
 import httpx
 
 from app.aux_models import compose
-from app.aux_models.compose import BRIDGE_LABEL, BRIDGE_SUFFIX, SOCKET_NAME, has_bridge
+from app.aux_models.compose import (
+    CACHE_SUFFIX,
+    SIDECAR_LABEL,
+    SIDECAR_SUFFIXES,
+    SOCKET_NAME,
+    has_bridge,
+    sidecars,
+)
 from app.aux_models.config import Server
 from app.aux_models.hub import Hub, HubError, HuggingFaceHub, Repo
 from app.aux_models.memory import Account, HostMemory, Need, Row, container_usage, read_memory
@@ -209,6 +216,12 @@ def _gib(text: str) -> float:
         return float(text)
     except ValueError:
         return 0.0
+
+
+def _holding(container: str, sidecars: Sequence[tuple[str, str, str]]) -> list[str]:
+    """The containers whose memory is a model's: its server and any LMCache server beside it."""
+    cache = container + CACHE_SUFFIX
+    return [container, *(name for name, _, _ in sidecars if name == cache)]
 
 
 def _need(server: Server) -> Need:
@@ -717,16 +730,19 @@ class Launcher:
         """
         rows = []
         containers = [c for c in self.containers() if c.state not in GONE]
+        beside = self._sidecars()
         for container in containers:
-            gpu, host = self._usage(container.name)
+            used = [self._usage(name) for name in _holding(container.name, beside)]
+            gpu = sum(gpu or 0.0 for gpu, _ in used)
+            host = sum(host or 0.0 for _, host in used)
             rows.append(
                 Row(
                     container.model_name,
                     self.state(container),
                     _gib(container.gpu_gib),
                     _gib(container.host_gib),
-                    gpu or 0.0,
-                    host or 0.0,
+                    gpu,
+                    host,
                 )
             )
         started = {c.model_name for c in containers}
@@ -765,8 +781,8 @@ class Launcher:
         ).strip()
 
     def _remove(self, container: str) -> None:
-        """Stop and remove a server and its sidecar, whichever of them there are."""
-        for name in (container, container + BRIDGE_SUFFIX):
+        """Stop and remove a server and its sidecars, whichever of them there are."""
+        for name in (container, *(container + suffix for suffix in SIDECAR_SUFFIXES)):
             state = self._state(name)
             if not state:
                 continue
@@ -774,18 +790,25 @@ class Launcher:
                 self._docker("stop", name)
             self._docker("rm", "-f", name)
 
+    def _sidecars(self) -> list[tuple[str, str, str]]:
+        """Each sidecar's name, its state and its server's name."""
+        fields = ["{{.Names}}", "{{.State}}", f'{{{{.Label "{SIDECAR_LABEL}"}}}}']
+        out = self._docker(
+            "ps", "-a", "--filter", f"label={SIDECAR_LABEL}", "--format", "\t".join(fields)
+        )
+        found = []
+        for line in out.splitlines():
+            name, state, server = line.split("\t")
+            found.append((name, state, server))
+        return found
+
     def sweep(self) -> list[str]:
         """Remove sidecars whose server is not running; return their names.
 
         A sidecar outlives a server that crashed or was stopped by hand.
         """
-        fields = ["{{.Names}}", "{{.State}}", f'{{{{.Label "{BRIDGE_LABEL}"}}}}']
-        out = self._docker(
-            "ps", "-a", "--filter", f"label={BRIDGE_LABEL}", "--format", "\t".join(fields)
-        )
         removed = []
-        for line in out.splitlines():
-            name, state, server = line.split("\t")
+        for name, state, server in self._sidecars():
             # One that a start has created but not yet started is left alone.
             if state == "created" or self._state(server) not in ("", *GONE):
                 continue
@@ -846,6 +869,8 @@ class Launcher:
                 self._start(server)
                 if wait:
                     self.wait(server.container, self._where(server), timeout_s)
+                    if sidecars(server):  # one may have exited while the model loaded
+                        self._check_or_remove(server)
                 self.queue.leave(ticket)
         finally:
             for ticket in tickets:
@@ -884,10 +909,10 @@ class Launcher:
         path = self._write_compose(server)
         try:
             self._docker("compose", "-f", str(path), "up", "-d")
-            self._check_isolation(server)
         except LauncherError:
             self._remove(server.container)
             raise
+        self._check_or_remove(server)
         if server.unix_socket:
             self.echo(
                 f"Started {server.container} without a network, on {self.socket_path(server)} "
@@ -913,6 +938,13 @@ class Launcher:
     def _inspect(self, template: str, name: str) -> str:
         return self._docker("inspect", "-f", template, name).strip()
 
+    def _check_or_remove(self, server: Server) -> None:
+        try:
+            self._check_isolation(server)
+        except LauncherError:
+            self._remove(server.container)
+            raise
+
     def _check_isolation(self, server: Server) -> None:
         """Refuse a server that can be reached in any other way than the one asked for."""
         if not server.unix_socket:
@@ -922,19 +954,18 @@ class Launcher:
                 raise LauncherError(
                     f"stopped {server.container}: published beyond loopback: {hosts}"
                 )
-            return
-        network = self._inspect("{{.HostConfig.NetworkMode}}", server.container)
-        if network != "none":
-            raise LauncherError(f"stopped {server.container}: it has a network ({network})")
-        if not has_bridge(server):
-            return
-        bridge = server.container + BRIDGE_SUFFIX
-        expected = "container:" + self._inspect("{{.Id}}", server.container)
-        shared = self._inspect("{{.HostConfig.NetworkMode}}", bridge)
-        if shared != expected or self._state(bridge) != "running":
-            raise LauncherError(
-                f"stopped {server.container}: its sidecar is not running beside it ({shared})"
-            )
+        else:
+            network = self._inspect("{{.HostConfig.NetworkMode}}", server.container)
+            if network != "none":
+                raise LauncherError(f"stopped {server.container}: it has a network ({network})")
+        for sidecar in sidecars(server):
+            expected = "container:" + self._inspect("{{.Id}}", server.container)
+            shared = self._inspect("{{.HostConfig.NetworkMode}}", sidecar)
+            if shared != expected or self._state(sidecar) != "running":
+                raise LauncherError(
+                    f"stopped {server.container}: its sidecar is not running beside it "
+                    f"({sidecar}: {shared})"
+                )
 
     def wait(
         self, name: str, at: int | str, timeout_s: float = 600, interval_s: float = 5
@@ -987,12 +1018,15 @@ class Launcher:
         if not running:
             return ["No model containers are running."]
         rows = [("model", "role", "serves", "address", "state", "GPU memory")]
+        beside = self._sidecars()
         for c in running:
             address = "Unix socket" if c.socket else c.ports.split("->")[0] or "-"
             state = c.state
             if state == "running":
                 state = "ready" if self.state(c) == "running" else "loading"
-            memory = gpu_memory_mib(c.name)
+            if any(n == c.name + CACHE_SUFFIX and s in GONE for n, s, _ in beside):
+                state += ", LMCache server down"
+            memory = sum(gpu_memory_mib(name) or 0 for name in _holding(c.name, beside))
             gpu = f"{memory} MiB" if memory else "-"
             rows.append((c.model_name, c.role, c.model, address, state, gpu))
         widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]

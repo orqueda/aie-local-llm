@@ -119,6 +119,15 @@ class Alias(_Strict):
     default_params: dict[str, Any] = Field(default_factory=dict)
 
 
+class CacheServer(_Strict):
+    """A second container running ``lmcache server``, which keeps KV caches in host memory."""
+
+    l1_gib: float = Field(gt=0)
+    """The size of that cache. LMCache calls the unit GB."""
+    chunk_size: int = Field(default=256, gt=0)
+    """Tokens in each piece of the cache that is stored and loaded."""
+
+
 class ModelEntry(_Strict):
     description: str
     role: Role
@@ -144,6 +153,8 @@ class ModelEntry(_Strict):
     """The server listens on a Unix socket and has no network."""
     bridge_image: str | None = None
     """For SGLang on a socket: the image of the sidecar that gives it one."""
+    cache_server: CacheServer | None = None
+    """For vLLM: keep KV caches in an LMCache server beside it."""
     flags: dict[str, FlagValue] = Field(default_factory=dict)
     text_only_flags: dict[str, FlagValue] | None = None
     env: dict[str, str] = Field(default_factory=dict)
@@ -197,6 +208,8 @@ class ModelEntry(_Strict):
         if self.unix_socket and self.runtime == "sglang":
             if "@sha256:" not in str(self.bridge_image):
                 raise ValueError("SGLang on a socket needs a bridge_image pinned by digest")
+        if self.cache_server and self.runtime != "vllm":
+            raise ValueError("cache_server is for a vLLM server")
         if (self.runtime == "llamacpp") != bool(self.gguf):
             raise ValueError("a llama.cpp entry, and no other, names a gguf file")
         return self

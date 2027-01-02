@@ -7,9 +7,18 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from app.core.catalogue import CacheFile, Catalogue, FlagValue, ModelEntry, merge
+from app.core.catalogue import (
+    CacheFile,
+    CacheServer,
+    Catalogue,
+    FlagValue,
+    ModelEntry,
+    merge,
+)
 
 CONTAINER_PREFIX = "aie-local-llm-"
+# The size of an LMCache server's cache in host memory, in GiB; it replaces the entry's.
+CACHE_SIZE_VARIABLE = "LMCACHE_MAX_LOCAL_CPU_SIZE"
 
 _RANGE = re.compile(r"^(\d+)\.\.(\d+)\.\.(\d+)$")
 
@@ -58,6 +67,8 @@ class Server:
     """On a Unix socket and without a network, rather than on ``port``."""
     bridge_image: str | None = None
     """The sidecar's image, for a server that cannot listen on a socket itself."""
+    cache_server: CacheServer | None = None
+    """The LMCache server that runs beside this one, from the same image."""
     ignored: tuple[str, ...] = ()
     """Variables that were set but lost to a named model."""
     warnings: tuple[str, ...] = ()
@@ -206,6 +217,14 @@ def resolve(
     if image != entry.image:
         fetch_args += ["--image", image]
 
+    cache_server, host_gib = entry.cache_server, memory.host_gib
+    if cache_server and (size := values.get(CACHE_SIZE_VARIABLE)):
+        if not (re.fullmatch(r"\d+(\.\d+)?", size) and float(size) > 0):
+            raise ValueError(f"{CACHE_SIZE_VARIABLE} must be a size in GiB, got {size!r}")
+        # A larger cache is counted; a smaller one leaves the entry's figure.
+        host_gib += max(0.0, float(size) - cache_server.l1_gib)
+        cache_server = cache_server.model_copy(update={"l1_gib": float(size)})
+
     port = options.port or int(get("PORT") or 0)
     # Asking for a port, by any of the ways, means wanting the server on TCP.
     unix_socket = entry.unix_socket and not (options.tcp or port)
@@ -220,12 +239,13 @@ def resolve(
         unix_socket=unix_socket,
         image=image,
         bridge_image=entry.bridge_image,
+        cache_server=cache_server,
         model=entry.model,
         served_model=entry.served_model,
         revision=revision or entry.revision,
         max_model_len=max_model_len,
         gpu_gib=gpu_gib,
-        host_gib=memory.host_gib,
+        host_gib=host_gib,
         min_gpu_gib=memory.min_gpu_gib,
         startup_gib=memory.startup_gib,
         gpu_memory_utilization=flag_override,

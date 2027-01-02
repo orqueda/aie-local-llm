@@ -75,5 +75,5 @@ services:
       - {{ "UNIX-LISTEN:" ~ socket_inside ~ "/" ~ socket_name ~ ",fork,unlink-early,mode=600,max-children=1024,backlog=1024" }}
       - {{ "TCP:127.0.0.1:" ~ inside_port }}
     labels:
-      {{ bridge_label }}: {{ container }}
+      {{ sidecar_label }}: {{ container }}
 {% endif %}

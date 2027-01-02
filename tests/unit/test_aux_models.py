@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 from app.aux_models.__main__ import main
-from app.aux_models.compose import BRIDGE_LABEL
+from app.aux_models.compose import SIDECAR_LABEL
 from app.aux_models.config import Options, Server, flag_args, resolve
 from app.aux_models.hub import HubError, Repo
 from app.aux_models.launcher import (
@@ -150,11 +150,11 @@ class FakeDocker:
             if "-q" in call:
                 return f"id-{name}\n" if container and container.state == "running" else ""
             return f"{container.state}\n" if container else ""
-        if wanted == f"label={BRIDGE_LABEL}":
+        if wanted == f"label={SIDECAR_LABEL}":
             return "".join(
-                f"{n}\t{c.state}\t{c.labels[BRIDGE_LABEL]}\n"
+                f"{n}\t{c.state}\t{c.labels[SIDECAR_LABEL]}\n"
                 for n, c in self.containers.items()
-                if BRIDGE_LABEL in c.labels
+                if SIDECAR_LABEL in c.labels
             )
         return "".join(
             self._row(n, c) for n, c in self.containers.items() if NAME_LABEL in c.labels
@@ -535,16 +535,32 @@ def test_parser_command_has_the_draft_and_code_revision(docker: FakeDocker) -> N
 
 def test_lmcache_command(docker: FakeDocker) -> None:
     lmcache = wrapper("qwen2.5-3b-lmcache", "VLLM_", MAX_MODEL_LEN="2048")
-    found = service(make_launcher(docker), lmcache)
+    launcher = make_launcher(docker)
+    found = service(launcher, lmcache)
     command = found["command"]
     assert found["network_mode"] == "none" and found["entrypoint"] == ["vllm"]
     assert flag(command, "--uds") == "/run/aie/server.sock"
     assert command[:2] == ["serve", "Qwen/Qwen2.5-3B-Instruct"]
-    assert json.loads(flag(command, "--kv-transfer-config"))["kv_role"] == "kv_both"
-    assert found["environment"]["LMCACHE_MAX_LOCAL_CPU_SIZE"] == "20"
-    bigger = server("qwen2.5-3b-lmcache", env={"LMCACHE_MAX_LOCAL_CPU_SIZE": "40"})
-    environment = service(make_launcher(docker), bigger)["environment"]
-    assert environment["LMCACHE_MAX_LOCAL_CPU_SIZE"] == "40"
+    connector = json.loads(flag(command, "--kv-transfer-config"))
+    # Not the in-process connector, which loads back wrong caches with this vLLM.
+    assert connector["kv_connector"] == "LMCacheMPConnector" and connector["kv_role"] == "kv_both"
+    port = connector["kv_connector_extra_config"]["lmcache.mp.port"]
+    cache = service(launcher, lmcache, "cache")["command"]
+    assert cache[0] == "server" and flag(cache, "--port") == str(port)
+    assert flag(cache, "--l1-size-gb") == "40" and flag(cache, "--chunk-size") == "256"
+
+
+def test_the_size_of_the_lmcache_cache_can_be_set(docker: FakeDocker) -> None:
+    launcher = make_launcher(docker)
+    planned = server("qwen2.5-3b-lmcache").host_gib
+    # What is added to the cache is added to the memory the model needs.
+    for size, host in (("60", planned + 20), ("8", planned)):
+        wanted = server("qwen2.5-3b-lmcache", env={"LMCACHE_MAX_LOCAL_CPU_SIZE": size})
+        assert flag(service(launcher, wanted, "cache")["command"], "--l1-size-gb") == size
+        assert wanted.host_gib == host
+    for size in ("lots", "0", "-1"):
+        with pytest.raises(ValueError, match="size in GiB"):
+            server("qwen2.5-3b-lmcache", env={"LMCACHE_MAX_LOCAL_CPU_SIZE": size})
 
 
 def test_a_model_variable_stays_with_its_kind_of_server() -> None:
@@ -1502,7 +1518,7 @@ def test_the_sidecar_can_only_pass_bytes_to_its_server(docker: FakeDocker) -> No
     assert {"mode=600", "max-children=1024", "backlog=1024"} <= set(listen.split(","))
     assert connect == "TCP:127.0.0.1:30000"
     # One model, not two.
-    assert bridge["labels"] == {BRIDGE_LABEL: DECIDER} and NAME_LABEL not in bridge["labels"]
+    assert bridge["labels"] == {SIDECAR_LABEL: DECIDER} and NAME_LABEL not in bridge["labels"]
 
 
 def test_sglang_on_a_port_has_no_sidecar(docker: FakeDocker) -> None:
@@ -1605,7 +1621,7 @@ def test_a_sidecar_left_behind_is_removed(docker: FakeDocker, command: str) -> N
 
 def test_a_sidecar_still_being_started_is_left_alone(docker: FakeDocker) -> None:
     docker.containers[DECIDER] = FakeContainer(state="created")
-    docker.containers[SIDECAR] = FakeContainer({BRIDGE_LABEL: DECIDER}, state="created")
+    docker.containers[SIDECAR] = FakeContainer({SIDECAR_LABEL: DECIDER}, state="created")
     assert make_launcher(docker).sweep() == []
     assert len(docker.containers) == 2
 
@@ -1649,3 +1665,104 @@ def test_the_sidecars_image_is_needed_and_fetched(bare: FakeDocker) -> None:
     assert launcher.missing(server("kev-4b", options=ON_A_PORT)) is None
     launcher.fetch([decider])
     assert launcher.missing(decider) is None
+
+
+# --------------------------------------------------------------------------------------------
+# The LMCache server beside vLLM
+# --------------------------------------------------------------------------------------------
+
+LMCACHE = "aie-local-llm-qwen2.5-3b-lmcache"
+CACHE = LMCACHE + "-cache"
+
+
+@pytest.mark.parametrize("options", [Options(), ON_A_PORT], ids=["socket", "port"])
+def test_the_lmcache_server_is_reached_only_by_its_server(
+    docker: FakeDocker, options: Options
+) -> None:
+    launcher = make_launcher(docker)
+    wanted = server("qwen2.5-3b-lmcache", options=options)
+    found = service(launcher, wanted)
+    cache = service(launcher, wanted, "cache")
+
+    assert cache["network_mode"] == "service:server" and cache["depends_on"] == ["server"]
+    assert flag(cache["command"], "--host") == "localhost"
+    assert not {"ports", "volumes"} & set(cache)
+    assert cache["image"] == found["image"] and cache["user"] == found["user"]
+    # It copies caches to and from the server's GPU memory.
+    assert cache["gpus"] == "all" and cache["ipc"] == "host"
+    assert cache["cap_drop"] == ["ALL"] and cache["security_opt"] == ["no-new-privileges:true"]
+    # A quick restart would leave it unused without a word.
+    assert "restart" not in cache
+    # Usage reports are off: on a port, the two have a way out.
+    for one in (found, cache):
+        assert one["environment"]["LMCACHE_TRACK_USAGE"] == "false"
+    assert cache["labels"] == {SIDECAR_LABEL: LMCACHE}
+
+
+@pytest.mark.parametrize("options", [Options(), ON_A_PORT], ids=["socket", "port"])
+def test_up_and_down_treat_the_lmcache_server_as_part_of_its_model(
+    docker: FakeDocker, options: Options
+) -> None:
+    launcher = make_launcher(docker)
+    launcher.up([server("qwen2.5-3b-lmcache", options=options)])
+    assert list(docker.containers) == [LMCACHE, CACHE]
+    assert [c.model_name for c in launcher.containers()] == ["qwen2.5-3b-lmcache"]
+    launcher.down(["qwen2.5-3b-lmcache"])
+    assert not docker.containers
+
+
+@pytest.mark.parametrize("options", [Options(), ON_A_PORT], ids=["socket", "port"])
+def test_up_removes_a_server_whose_lmcache_server_exited(
+    docker: FakeDocker, options: Options
+) -> None:
+    docker.sidecar_state = "exited"
+    with pytest.raises(LauncherError, match="sidecar is not running beside it"):
+        make_launcher(docker).up([server("qwen2.5-3b-lmcache", options=options)])
+    assert not docker.containers
+
+
+def test_up_removes_a_server_whose_lmcache_server_exits_while_it_loads(
+    docker: FakeDocker,
+) -> None:
+    def ready(*args: Any) -> float:
+        docker.containers[CACHE].state = "exited"
+        return 12.0
+
+    with pytest.raises(LauncherError, match="sidecar is not running beside it"):
+        make_launcher(docker, ready=ready).up([server("qwen2.5-3b-lmcache")])
+    assert not docker.containers
+
+
+def test_the_lmcache_servers_memory_is_its_models(docker: FakeDocker) -> None:
+    holds = {LMCACHE: (40.0, 2.0), CACHE: (1.0, 19.0)}
+    launcher = make_launcher(docker, usage=lambda name: holds[name])
+    launcher.up([server("qwen2.5-3b-lmcache")], wait=False)
+    (row,) = launcher.account().rows
+    assert (row.used_gpu, row.used_host) == (41.0, 21.0)
+
+
+def test_status_says_when_the_lmcache_server_is_down(docker: FakeDocker) -> None:
+    launcher = make_launcher(docker)
+    launcher.up([server("qwen2.5-3b-lmcache")], wait=False)
+    assert "LMCache server down" not in "\n".join(launcher.status())
+    docker.containers[CACHE].state = "exited"
+    assert "ready, LMCache server down" in "\n".join(launcher.status())
+    assert CACHE in docker.containers  # kept, with its log
+
+
+def test_status_counts_the_lmcache_servers_gpu_memory(
+    docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    holds = {LMCACHE: 1000, CACHE: 200}
+    monkeypatch.setattr("app.aux_models.launcher.gpu_memory_mib", holds.get)
+    launcher = make_launcher(docker)
+    launcher.up([server("qwen2.5-3b-lmcache")], wait=False)
+    assert "1200 MiB" in "\n".join(launcher.status())
+
+
+def test_only_a_vllm_server_has_an_lmcache_server() -> None:
+    entry = CATALOGUE.models["qwen2.5-3b-sglang"].model_dump()
+    with pytest.raises(ValueError, match="cache_server is for a vLLM server"):
+        type(CATALOGUE.models["qwen2.5-3b-sglang"]).model_validate(
+            entry | {"cache_server": {"l1_gib": 20}}
+        )

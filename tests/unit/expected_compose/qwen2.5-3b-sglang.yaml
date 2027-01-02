@@ -36,6 +36,8 @@ services:
       - "4096"
       - "--mem-fraction-static"
       - "0.4399"
+      - "--revision"
+      - "aa8e72537993ba99e69dfaafa59ed015b17504d1"
       - "--dtype"
       - "bfloat16"
       - "--attention-backend"
@@ -77,4 +79,4 @@ services:
       - "UNIX-LISTEN:/run/aie/server.sock,fork,unlink-early,mode=600,max-children=1024,backlog=1024"
       - "TCP:127.0.0.1:30000"
     labels:
-      "aie-local-llm.bridge-of": "aie-local-llm-qwen2.5-3b-sglang"
+      "aie-local-llm.sidecar-of": "aie-local-llm-qwen2.5-3b-sglang"
