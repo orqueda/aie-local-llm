@@ -142,6 +142,9 @@ answers. All four can run at once if they fit.
 | `docker/sglang/run.sh` | `Qwen/Qwen2.5-3B-Instruct` (`qwen2.5-3b-sglang`) | a Unix socket; `127.0.0.1:30000` with `--tcp` |
 | `docker/llamacpp/run.sh` | Qwen3.8-27B, 8-bit GGUF (`qwen3.8-27b-gguf`) | a Unix socket; `127.0.0.1:8002` with `--tcp` |
 
+The LMCache setup is for trying the connector: in [one test](docs/benchmarking.md), answers changed when a KV
+cache was loaded back from it.
+
 ```bash
 uv run python -m app.aux_models fetch qwen3.5-9b   # about 19 GB, once
 bash docker/vllm/run.sh

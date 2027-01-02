@@ -79,9 +79,14 @@ Setup: one DGX Spark (GB10, 128 GB unified memory, 273 GB/s), images pinned as i
 memory fraction 0.35 for vLLM and SGLang (about 42 GB of the pool), thinking off unless noted, seed 1234.
 Cold load means the model files were evicted from the page cache first.
 
-The llama.cpp rows were measured with b12199 and the GGUF files published at the time. The catalogue now
-runs a newer llama.cpp and a newer upload of the Q8_0 file (`config/models.yaml`), which have not been
-benchmarked.
+The b12199 rows used the GGUF files published at the time. The v1.2.0 row (January 2027) is the catalogue's
+llama.cpp image and its newer upload of the Q8_0 file, so it differs in both. It was run with the same context
+and KV cache settings, which took 35.6 GiB of GPU memory:
+
+```bash
+LLAMACPP_MAX_MODEL_LEN=262144 LLAMACPP_EXTRA_ARGS="--parallel 2 --cache-type-k q8_0 --cache-type-v q8_0" \
+  bash docker/llamacpp/run.sh --tcp --memory 42
+```
 
 Single-stream decode is bounded by memory bandwidth divided by the weight size: about 9-10 tokens/s
 for the 8-bit variants and 12-14 tokens/s for the 4-bit ones.
@@ -94,6 +99,7 @@ for the 8-bit variants and 12-14 tokens/s for the 4-bit ones.
 | SGLang 0.5.23 | FP8 (Qwen) | 509 s | 134,318-token pool | 7.95 | 8.07 / 16.1 | 860 / 797 | 189 s (120K) | pass | 3/3 |
 | llama.cpp b12199 | GGUF Q8_0 | **31 s** | 131,072 per slot, 2 slots | 8.07 | 7.81 / 15.5 | 858 / 805 | 192 s (120K) | pass | 3/3 |
 | llama.cpp b12199 | GGUF Q4_K_M | **21 s** | 131,072 per slot, 2 slots | 11.57 | 10.92 / 21.5 | 945 / 890 | 176 s (120K) | pass | 3/3 |
+| llama.cpp v1.2.0 | GGUF Q8_0 | 30 s | 131,072 per slot, 2 slots | 7.77 | 8.16 / 16.2 | 1,055 / 966 | 176 s (120K) | pass | 3/3 |
 | vLLM 0.32.0 + LMCache | NVFP4 (NVIDIA) | fails to start (see below) | | | | | | | |
 | vLLM 0.32.0 + MTP (n=3) | NVFP4 (NVIDIA) | 368 s | 196,608¹ | **23.1** | 23.79 / 43.9 | 2,735 / 2,126 | not run² | pass | 3/3 |
 
@@ -118,6 +124,12 @@ Observations:
   `docker/vllm-lmcache/run.sh` uses it directly. With Qwen3.8 (hybrid attention), the LMCache connector
   fails at startup with `Failed to promote local KV cache specs to one unified type`, also with
   `--disable-hybrid-kv-cache-manager`. vLLM's built-in prefix caching still works for this model.
+- **Answers changed when LMCache gave a KV cache back** (`qwen2.5-3b-lmcache`, January 2027, 32 prompts of about
+  3,100 tokens, temperature 0). After other requests had pushed the prompts out of vLLM's own cache, plain vLLM
+  recomputed them and matched its first answers exactly (32 of 32 over 30 tokens). With LMCache, which loaded
+  them from host memory instead, none matched, and the first token's log probability moved by 0.2 at the median.
+  The text still read normally. The cause is not known: check answers before relying on this connector. At the
+  entry's default memory vLLM's cache holds about twice what LMCache's 20 GB does, so such loads are rare.
 - NVIDIA's NGC vLLM container loads the same weights about 7x faster (20 s vs 143 s) and is ready 90 s
   sooner; at runtime it matches upstream vLLM.
 - With 250K-token prompts, vLLM's TTFT is 350 s (FP8) and 312 s (NVFP4).

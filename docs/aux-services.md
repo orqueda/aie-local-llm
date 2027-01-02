@@ -48,8 +48,11 @@ For all three:
 - **Escape control strings** in your own text: insert U+200C after each `[` and `<` (not in the prefix).
   `POST /v2/embed` with `input_type` `query` or `document` adds the prefix and escapes for you.
 - **Output:** one L2-normalized vector per input, so a dot product is the cosine similarity.
-- **Input limit:** 32,768 tokens per input. The model cards also describe image input, which has not been
-  tested here; `--text-only` turns it off.
+- **Input limit:** 32,768 tokens per input.
+- **Page images:** send them to `POST /v2/embed` as `image_url` blocks (`data:` URLs), or to `/v1/embeddings`,
+  also through the gateway, as `messages`: a system message `passage:`, then a user message with the image.
+  `--text-only` turns image input off. Tried only as a smoke test, on three synthetic pages: each of the four
+  checkpoints ranked every page first for its own query.
 - **Do not mix vectors** from different checkpoints in one index.
 
 | Name | Port with `--tcp` | Model | Dimensions | Send | GPU memory to budget |
@@ -62,7 +65,9 @@ For all three:
 ## Reranker
 
 `POST /classify`, not `/score` or `/rerank`: the model card warns that those can mishandle image
-placeholders.
+placeholders. A document may be a page image (an `image_url` block), which all four checkpoints ranked
+correctly in the same smoke test. The gateway's `/v1/rerank` takes text only, so images go to the server
+itself.
 
 ```json
 {

@@ -246,7 +246,8 @@ models:
     model: openai/gpt-oss-120b
     revision: b5c939de8f754692c1647ca79fbf85e8c1e70f8a
     port: 8007
-    memory: {gpu_gib: 75, host_gib: 10}  # estimate
+    # Measured under load: 76.6 GiB of GPU memory, and about 4.5 on the host with its swapped pages.
+    memory: {gpu_gib: 75, host_gib: 10}
     flags:
       --reasoning-parser: openai_gptoss
       --tool-call-parser: openai
@@ -310,8 +311,9 @@ models:
     description: Qwen2.5-3B on vLLM with the LMCache KV-cache connector.
     model: Qwen/Qwen2.5-3B-Instruct
     port: 8001
-    # The LMCache cache in host memory is counted in host_gib.
-    memory: {gpu_gib: 49, host_gib: 25}  # estimate
+    # The LMCache cache in host memory is counted in host_gib. Measured under load: 48.1 GiB of GPU
+    # memory and 23.6 on the host.
+    memory: {gpu_gib: 49, host_gib: 25}
 
   qwen2.5-3b-sglang:
     extends: sglang-chat
@@ -330,7 +332,9 @@ models:
     revision: 04022f64f79dd60cc01a1916a0021683f6bf5a06
     gguf: Qwen3.8-27B-Q8_0.gguf
     port: 8002
-    memory: {gpu_gib: 32, host_gib: 4}  # estimate
+    # Measured at 8,192 tokens: 26.4 GiB of GPU memory and 9.8 on the host, most of it llama.cpp's
+    # prompt cache (--cache-ram, 8 GiB by default).
+    memory: {gpu_gib: 27, host_gib: 10}
 
   # ------------------------------------------------------------------------------------ decision
   kev-4b:

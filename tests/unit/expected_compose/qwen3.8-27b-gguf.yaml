@@ -41,6 +41,6 @@ services:
       "aie-local-llm.role": "chat"
       "aie-local-llm.runtime": "llamacpp"
       "aie-local-llm.port": ""
-      "aie-local-llm.gpu-gib": "32"
-      "aie-local-llm.host-gib": "4"
+      "aie-local-llm.gpu-gib": "27"
+      "aie-local-llm.host-gib": "10"
       "aie-local-llm.socket": "/home/user/.cache/aie-local-llm-sockets/qwen3.8-27b-gguf/server.sock"
