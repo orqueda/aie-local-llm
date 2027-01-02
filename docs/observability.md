@@ -57,7 +57,7 @@ Spans follow the [OpenInference](https://github.com/Arize-ai/openinference) conv
 
 Each has the requested name, the entry that served, the model id, token counts where the server reports
 them, the HTTP status, the error type if it failed, and for a stream the time to first token
-(`gateway.ttft_ms`). A client that left is marked `gateway.client_disconnected`, and a request that fallbacks
+(`gateway.ttft_ms`). A client that left is marked `gateway.client_disconnected` (with status 499 if nothing had been sent), and a request that fallbacks
 were tried for has their number (`gateway.fallbacks`). Parsing adds the file's name, type, size and number of
 pages. With [API keys](gateway.md#keys), `enduser.id` is the label of the caller's key, and a request refused by
 a [rate limit](gateway.md#rate-limits) is marked `gateway.throttled`.

@@ -40,6 +40,7 @@ services:
       - "bfloat16"
       - "--attention-backend"
       - "flashinfer"
+      - "--enable-metrics"
     labels:
       "aie-local-llm.name": "qwen2.5-3b-sglang"
       "aie-local-llm.model": "Qwen/Qwen2.5-3B-Instruct"
@@ -47,7 +48,7 @@ services:
       "aie-local-llm.runtime": "sglang"
       "aie-local-llm.port": ""
       "aie-local-llm.gpu-gib": "49"
-      "aie-local-llm.host-gib": "5"
+      "aie-local-llm.host-gib": "8"
       "aie-local-llm.socket": "/home/user/.cache/aie-local-llm-sockets/qwen2.5-3b-sglang/server.sock"
 
   # The two start together: a restarted server gets a new namespace, and this one stays in the old.

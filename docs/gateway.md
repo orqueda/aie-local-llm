@@ -312,6 +312,10 @@ A server's own refusal (a prompt that is too long, say) keeps its status and mes
 reached, or answered with a temporary error, is tried three times; a slow answer is not asked for again, and
 nothing is retried once a stream has started. `gateway.timeout_seconds` (600) is the longest silence allowed.
 
+A client that closes its connection before the answer is complete has its request cancelled: the gateway closes
+its own connection to the model server, which then stops working on it. A model start that the request had asked
+for goes on.
+
 Responses carry `x-request-id` (yours, if you send one), `x-gateway-model` (the entry that served),
 `x-gateway-model-api-base`, `x-gateway-response-duration-ms` (to the first byte) and
 `x-gateway-attempted-fallbacks` (how many fallbacks were tried).
@@ -389,7 +393,7 @@ metrics and stop requests are not counted.
   parser's own limit, 8,744 unless its entry sets another, so allow about 10,000 tokens for each page in flight.
 
 When the response ends, the estimate is replaced by the server's own count. A request that fails, or reaches no
-model, costs no tokens. If the client leaves part way through a stream, the estimated prompt and the pieces
+model, costs no tokens. If the client leaves before the answer is complete, the estimated prompt and any pieces
 already streamed are counted. Where a server reports no count, the estimate of the prompt stands.
 
 A request expected to use more than a whole minute's allowance is let in when the allowance is full; what it

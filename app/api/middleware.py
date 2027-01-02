@@ -1,5 +1,6 @@
 """Who is let in and how often, the headers that say what served a request, and its telemetry."""
 
+import logging
 import re
 import time
 import uuid
@@ -10,8 +11,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api.errors import error_response
 from app.services.auth import Refusal
-from app.services.errors import RateLimited
+from app.services.errors import ClientLeft, RateLimited
 
+logger = logging.getLogger("uvicorn.error")  # the log the server prints
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
@@ -86,6 +88,9 @@ class GatewayMiddleware:
                     await refusal(scope, receive, annotate)
                     return
             await self.app(scope, receive, annotate)
+        except ClientLeft:
+            # No answer is owed, and the server takes none for a client that has gone.
+            logger.info("The client left before %s was answered; cancelled.", path)
         except ClientDisconnect:
             raise  # not a failure of the gateway or the model
         except Exception:

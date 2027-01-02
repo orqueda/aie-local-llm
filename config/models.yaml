@@ -130,6 +130,7 @@ templates:
     flags:
       --dtype: bfloat16
       --attention-backend: flashinfer
+      --enable-metrics: true
     memory: {startup_gib: 3.6}  # measured with Kev-4B
 
   # Typed decisions (yes/no, pick one, rating) on /v1/systemone. No chat.
@@ -317,7 +318,9 @@ models:
     description: Qwen2.5-3B on SGLang.
     model: Qwen/Qwen2.5-3B-Instruct
     port: 30000
-    memory: {gpu_gib: 49, host_gib: 5}  # estimate
+    # Measured under load: up to 52 GiB of GPU memory and 4.9 on the host. What SGLang allocates beside
+    # its pool is counted in host_gib.
+    memory: {gpu_gib: 49, host_gib: 8}
 
   qwen3.8-27b-gguf:
     extends: llamacpp-chat

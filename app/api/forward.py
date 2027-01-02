@@ -1,5 +1,6 @@
 """Resolve a request's model, fill in its default parameters and send it on."""
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
@@ -11,6 +12,7 @@ from starlette.background import BackgroundTask
 
 from app.services.auth import Caller
 from app.services.errors import (
+    ClientLeft,
     GatewayError,
     ModelNotRunning,
     UpstreamFailed,
@@ -56,6 +58,32 @@ def _reserve(request: Request, resolved: Resolved, sent: Asked) -> None:
     request.state.reservation = limiter.reserve(caller.label, expected)
 
 
+async def _unless_the_client_leaves[T](request: Request, work: Awaitable[T]) -> T:
+    """What ``work`` returns. If the client goes first, it is cancelled and ``ClientLeft`` raised.
+
+    Cancelling closes the connection to the model server, which then stops working on the request.
+    The request's body must have been read: what is left to receive is the client's leaving.
+    """
+
+    async def gone() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    sending = asyncio.ensure_future(work)
+    leaving = asyncio.ensure_future(gone())
+    try:
+        await asyncio.wait((sending, leaving), return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        # Also reached when this request is itself cancelled.
+        leaving.cancel()
+        abandoned = sending.cancel()  # False once it has finished
+        if abandoned:
+            await asyncio.wait((sending,))  # until its connection is closed
+    if abandoned:
+        raise ClientLeft
+    return sending.result()
+
+
 async def serve[T](
     request: Request,
     registry: Registry,
@@ -93,7 +121,8 @@ async def serve[T](
         record.sent = True
         try:
             with record.current():
-                return await attempt(registry.resolved(requested, model))
+                sending = attempt(registry.resolved(requested, model))
+                return await _unless_the_client_leaves(request, sending)
         except GatewayError:
             release()
             raise

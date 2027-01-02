@@ -128,3 +128,7 @@ class LowMemory(GatewayError):
     status_code = 503
     type = "service_unavailable_error"
     code = "low_memory"
+
+
+class ClientLeft(Exception):
+    """The client went before its answer was ready. Nothing is sent: not a ``GatewayError``."""
